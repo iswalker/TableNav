@@ -15,3 +15,9 @@ After finishing a change, classify it and say which it is in the reply:
 
 If a change touches both, it is a core build change. Don't pass `-Force` unless the user asks.
 Never commit `TableNav.new.exe` / `TableNav.session` (git-ignored temp files).
+
+## Commits
+
+Commit after every edit, without waiting to be asked (standing instruction from the owner).
+Keep commits small and focused — one logical change each; if the working tree holds the
+owner's unrelated in-progress edits, stage only your own hunks. Do not push unless asked.

@@ -1353,8 +1353,15 @@ window.addEventListener('DOMContentLoaded', async () => {
 
     const startR = S.cellSel ? S.cellSel.r1 : S.active.r;
     const startC = S.cellSel ? S.cellSel.c1 : S.active.c;
-    const endR = startR + pr - 1;
-    const endC = startC + pc - 1;
+    // Excel-style fill: if the selection is an exact multiple of the clipboard block
+    // (e.g. one copied value into a multi-cell selection), tile the block across it.
+    const selH = S.cellSel ? S.cellSel.r2 - S.cellSel.r1 + 1 : 1;
+    const selW = S.cellSel ? S.cellSel.c2 - S.cellSel.c1 + 1 : 1;
+    const tile = (selH > pr || selW > pc) && selH >= pr && selW >= pc && selH % pr === 0 && selW % pc === 0;
+    const outH = tile ? selH : pr;
+    const outW = tile ? selW : pc;
+    const endR = startR + outH - 1;
+    const endC = startC + outW - 1;
 
     snapshot(); // before any mutation
 
@@ -1373,9 +1380,11 @@ window.addEventListener('DOMContentLoaded', async () => {
     }
 
     // Write pasted values
-    for (let i = 0; i < pr; i++) {
-      for (let j = 0; j < pRows[i].length; j++) {
-        S.rows[startR + i][startC + j] = pRows[i][j];
+    for (let i = 0; i < outH; i++) {
+      const src = pRows[i % pr];
+      for (let j = 0; j < outW; j++) {
+        const v = src[j % pc];
+        if (v !== undefined) S.rows[startR + i][startC + j] = v;
       }
     }
 

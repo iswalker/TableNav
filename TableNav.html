@@ -362,6 +362,7 @@ body.is-dragging, body.is-dragging * { cursor: grabbing !important; }
 .flist { overflow-y: auto; flex: 1; padding: 2px 0; }
 .fitem { display: flex; align-items: center; gap: 6px; padding: 3px 8px; cursor: pointer; }
 .fitem:hover { background: #f0f7ff; }
+.fitem:focus-within, .ftnode-row:focus-within { background: #dbeaff; }
 .fitem input[type=checkbox] { margin: 0; flex-shrink: 0; }
 .fitem label { flex: 1; cursor: pointer; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ffoot { display: flex; gap: 4px; padding: 4px 6px; border-top: 1px solid #ddd; flex-shrink: 0; }
@@ -2698,9 +2699,49 @@ function openFilterEl(anchorEl, col, tok) {
     }
   }
 
+  // Keyboard navigation: Down from the search box moves into the options; Up/Down move
+  // between visible options (Up from the first returns to the search box).
+  div.addEventListener('keydown', function(e) {
+    if (e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return;
+    const t = e.target;
+    const srch = div.querySelector('.fsrch');
+    const visibleCbs = function() {
+      return [...div.querySelectorAll('.flist input[type=checkbox]')].filter(function(cb) { return cb.offsetParent !== null; });
+    };
+    if (t === srch && e.key === 'ArrowDown') {
+      let cbs = visibleCbs();
+      // While searching, skip "(Select All)": it would also tick the hidden, non-matching items.
+      if (srch.value) cbs = cbs.filter(function(cb) { return cb.id !== 'fa'; });
+      if (!cbs.length) return;
+      e.preventDefault(); e.stopPropagation();
+      cbs[0].focus();
+      return;
+    }
+    if (t.type === 'checkbox' && div.contains(t) && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) {
+      const cbs = visibleCbs();
+      const i = cbs.indexOf(t);
+      if (i < 0) return;
+      e.preventDefault(); e.stopPropagation();
+      if (e.key === 'ArrowDown') { if (i + 1 < cbs.length) cbs[i + 1].focus(); }
+      else if (i > 0 && !(srch && srch.value && cbs[i - 1].id === 'fa')) cbs[i - 1].focus();
+      else if (srch) { srch.focus(); srch.selectionStart = srch.selectionEnd = srch.value.length; }
+      return;
+    }
+    // Date tree: Right/Left expand/collapse the focused year/month node.
+    if (t.classList && t.classList.contains('ftnode-cb') && (e.key === 'ArrowRight' || e.key === 'ArrowLeft')) {
+      const node = t.closest('.ftnode');
+      const ch = node && node.querySelector(':scope > .ftnode-children');
+      const tog = node && node.querySelector(':scope > .ftnode-row > .ftnode-toggle');
+      if (!ch || !tog) return;
+      const collapsed = ch.classList.contains('collapsed');
+      if ((e.key === 'ArrowRight') === collapsed) { e.preventDefault(); tog.click(); }
+    }
+  });
+
   // Spacebar toggles the hovered .fitem (works for both flat list and tree leaves).
   div.addEventListener('keydown', function(e) {
     if (e.key !== ' ') return;
+    if (e.target && e.target.type === 'checkbox') return; // keyboard-focused checkbox toggles natively
     const hovered = div.querySelector('.fitem:hover');
     if (!hovered) return;
     e.preventDefault();

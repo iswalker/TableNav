@@ -2999,10 +2999,11 @@ function commitEdit() {
 function editKey(e) {
   if (e.key === 'Enter')       { e.preventDefault(); e.stopPropagation(); commitEdit(); moveActive(1, 0); }
   else if (e.key === 'Tab')        { e.preventDefault(); e.stopPropagation(); commitEdit(); moveActive(0, e.shiftKey ? -1 : 1); }
-  else if (e.key === 'ArrowDown')  { e.preventDefault(); e.stopPropagation(); commitEdit(); moveActive(1, 0); }
-  else if (e.key === 'ArrowUp')    { e.preventDefault(); e.stopPropagation(); commitEdit(); moveActive(-1, 0); }
-  else if (e.key === 'ArrowRight') { e.preventDefault(); e.stopPropagation(); commitEdit(); moveActive(0, 1); }
-  else if (e.key === 'ArrowLeft')  { e.preventDefault(); e.stopPropagation(); commitEdit(); moveActive(0, -1); }
+  // Arrow keys are deliberately NOT handled here: while a cell's text is being edited they move
+  // the caret / adjust the text selection. Only Enter and Tab / Shift-Tab leave the cell.
+  else if (e.key === 'ArrowDown' || e.key === 'ArrowUp' || e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+    e.stopPropagation(); // keep the grid-level arrow navigation from also reacting
+  }
   else if (e.key === 'Escape') {
     e.stopPropagation();
     const { r, c, td, old } = editing; editing = null;

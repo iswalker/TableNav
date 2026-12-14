@@ -1604,13 +1604,102 @@ function hdrMinWidth(ctx, text, maxRows) {
   return Math.ceil(hi) + OVERHEAD;
 }
 
+// ── Column auto-width ─────────────────────────────────────────────────────────
+// The first 200 data rows are measured exactly with canvas measureText. Every later row is
+// scanned too (so a wide total / outlier lower in the file can't be cut off) using a cached
+// per-character advance table — ~100x cheaper than measureText per string. The synchronous
+// part is time-boxed; whatever is left finishes in the background and only ever WIDENS
+// columns (it never shrinks one, so it can't undo a wider width the user chose).
+const COL_FONT = '12px "Segoe UI", sans-serif';
+const COL_W_CAP = 200;                 // max auto column width (px)
+const _advCache = new Map();           // char code -> advance width at COL_FONT
+let tailJob = 0;                       // id of the newest background scan; older ones stop
+
+function strAdvance(ctx, s) {
+  let w = 0;
+  for (let i = 0; i < s.length; i++) {
+    const code = s.charCodeAt(i);
+    let a = _advCache.get(code);
+    if (a === undefined) { a = ctx.measureText(s[i]).width; _advCache.set(code, a); }
+    w += a;
+  }
+  return w;
+}
+
+// Widen ws[] (raw widths, padding included) for rows[from..]; stops after budgetMs.
+// Returns the next row to resume from, or -1 when every row has been scanned.
+function scanTailWidths(ctx, rows, from, ws, budgetMs) {
+  const t0 = performance.now();
+  const nc = ws.length;
+  const capRaw = COL_W_CAP - 1;        // at/above this the final width is clamped anyway
+  for (let r = from; r < rows.length; r++) {
+    const row = rows[r];
+    for (let c = 0; c < nc; c++) {
+      if (ws[c] >= capRaw) continue;
+      const cv = row[c];
+      if (!cv) continue;
+      const ch = cv.charCodeAt(0);
+      let w;
+      if (ch === 35 && HEX_COLOR_RE.test(cv.trim())) {
+        w = strAdvance(ctx, cv.trim().slice(1)) + 17 + 10;
+      } else {
+        // Same display text as the grid shows. Text starting with a letter is never
+        // reformatted (numbers, currency, dates all start with a digit/sign/$), so skip fmtCell.
+        const isLetter = (ch >= 65 && ch <= 90) || (ch >= 97 && ch <= 122);
+        w = strAdvance(ctx, isLetter ? cv : fmtCell(cv)) + 10;
+      }
+      if (w > ws[c]) ws[c] = w;
+    }
+    if ((r & 255) === 0 && performance.now() - t0 > budgetMs) return r + 1;
+  }
+  return -1;
+}
+
+function clampColW(w) { return Math.min(COL_W_CAP, Math.max(24, Math.ceil(w) + 1)); }
+
+// Widen the live columns to the given FINAL widths (never shrink) and sync the DOM.
+function widenColumns(finalWs) {
+  let changed = false;
+  for (let c = 0; c < finalWs.length && c < S.widths.length; c++) {
+    const nw = finalWs[c];
+    if (nw > S.widths[c]) {
+      S.widths[c] = nw; changed = true;
+      const el = document.getElementById('cw' + c);
+      if (el) el.style.width = nw + 'px';
+    }
+  }
+  if (changed) {
+    updateTableWidth();
+    if (tabs[activeTabIdx]) tabs[activeTabIdx].widths = S.widths.slice();
+  }
+}
+
+function scheduleTailScan(rows, from, ws) {
+  const job = ++tailJob;
+  const ctx = document.createElement('canvas').getContext('2d');
+  ctx.font = COL_FONT;
+  let next = from;
+  (function step() {
+    if (job !== tailJob || rows !== S.rows) return;   // superseded, or a different file/state
+    next = scanTailWidths(ctx, rows, next, ws, 25);
+    if (next === -1) widenColumns(ws.map(clampColW));
+    else setTimeout(step, 0);
+  })();
+}
+
+// Re-fit after more rows have arrived (end of a progressive load).
+function refitColumns() {
+  if (!S.rows || !S.rows.length) return;
+  widenColumns(calcColWidths(S.rows));
+}
+
 function calcColWidths(rows) {
   const canvas = document.createElement('canvas');
   const ctx = canvas.getContext('2d');
-  ctx.font = '12px "Segoe UI", sans-serif';
+  ctx.font = COL_FONT;
   const nc = rows[0].length;
   const ws = new Array(nc).fill(0);
-  const limit = Math.min(rows.length, 201); // sample first 200 data rows
+  const limit = Math.min(rows.length, 201); // exact measurement for the first 200 data rows
   for (let r = 0; r < limit; r++) {
     for (let c = 0; c < nc; c++) {
       let w;
@@ -1630,7 +1719,12 @@ function calcColWidths(rows) {
       if (w > ws[c]) ws[c] = w;
     }
   }
-  return ws.map(w => Math.min(200, Math.max(24, Math.ceil(w) + 1)));
+  // Remaining rows: fast scan now (time-boxed), rest in the background.
+  if (rows.length > limit) {
+    const next = scanTailWidths(ctx, rows, limit, ws, 120);
+    if (next !== -1) scheduleTailScan(rows, next, ws);
+  }
+  return ws.map(clampColW);
 }
 
 // ── Load ──────────────────────────────────────────────────────────────────────
@@ -1743,6 +1837,7 @@ function parseBackground(lines, startLine, delim, nc, session) {
       setTimeout(tick, 0);
     } else {
       if (S.sort || hasActiveFilter()) buildGrid(); else updateStatus();
+      refitColumns(); // rows past the first ~2000 arrived after the initial width calc
       setTimeout(function() { computeLargeTextCols(session); }, 0);
     }
   }

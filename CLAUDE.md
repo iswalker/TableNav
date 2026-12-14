@@ -11,7 +11,9 @@ After finishing a change, classify it and say which it is in the reply:
   Run `powershell -ExecutionPolicy Bypass -File rebuild.ps1`. It builds first, then (if TableNav is open)
   saves all tabs, closes, swaps the exe and reopens the same tabs.
 - **HTML-only change** (`TableNav.html`, docs, scripts) — do **not** run `rebuild.ps1` and do not
-  restart the app. Tell the user to reload the page (or use the in-app Restart) to pick it up.
+  restart the app. Tell the user to use the in-app Restart (Ctrl+R) to pick it up. Do NOT say
+  "reload the page" / F5: the page's `pagehide` handler POSTs /api/shutdown, so a browser reload
+  quits the whole app without any unsaved-changes prompt.
 
 If a change touches both, it is a core build change. Don't pass `-Force` unless the user asks.
 Never commit `TableNav.new.exe` / `TableNav.session` (git-ignored temp files).

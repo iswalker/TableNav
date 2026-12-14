@@ -34,7 +34,7 @@ TableNav.exe
 powershell -ExecutionPolicy Bypass -File rebuild.ps1
 ```
 
-Compiles to a temp exe first (a failed build never closes the app). If TableNav is running, it saves all unsaved tabs, closes, swaps in the new exe and relaunches with the same tabs open (active tab preserved). If a dirty tab has no CSV path to save to, the restart is aborted and nothing is closed. If none of `TableNav.cs`, `AssemblyInfo.cs`, `Logo.ico` or `build.bat` changed (e.g. you only edited `TableNav.html`), the script does nothing and leaves the running app alone — the exe serves `TableNav.html` from disk, so just reload the page. Flags: `-Force` rebuilds and restarts regardless, `-Run` launches TableNav even if it wasn't running.
+Compiles to a temp exe first (a failed build never closes the app). If TableNav is running, it saves all unsaved tabs, closes, swaps in the new exe and relaunches with the same tabs open (active tab preserved). If a dirty tab has no CSV path to save to, the restart is aborted and nothing is closed. If none of `TableNav.cs`, `AssemblyInfo.cs`, `Logo.ico` or `build.bat` changed (e.g. you only edited `TableNav.html`), the script does nothing and leaves the running app alone — the exe serves `TableNav.html` from disk, so just use the in-app Restart (Ctrl+R) to pick it up — not F5, which quits the app. Flags: `-Force` rebuilds and restarts regardless, `-Run` launches TableNav even if it wasn't running.
 
 ## File registration (optional)
 

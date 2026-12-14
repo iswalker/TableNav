@@ -179,6 +179,7 @@ td.rn {
   user-select: none;
   vertical-align: middle;
   will-change: transform;
+  box-shadow: inset 0 -1px 0 var(--border);
 }
 td.rn:hover { background: #d4e6f1; }
 tr.rs td.rn { background: #c8d8f4; }
@@ -331,6 +332,7 @@ th.col-sel { background: #c8d8f4 !important; }
 .ctxitem { padding: 5px 14px; cursor: pointer; color: #222; }
 .ctxitem:hover { background: #f0f7ff; color: var(--accent); }
 .ctxitem.danger:hover { background: #fff0f0; color: #c00; }
+.ctxsep { border-top: 1px solid #e0e0e0; margin: 3px 0; }
 #col-drag-line { position: fixed; top: 0; width: 2px; background: #2d7ff9; z-index: 9998; pointer-events: none; display: none; }
 #row-drag-line { position: fixed; left: 0; height: 2px; background: #2d7ff9; z-index: 9998; pointer-events: none; display: none; }
 body.is-dragging, body.is-dragging * { cursor: grabbing !important; }
@@ -2168,6 +2170,23 @@ function clickSort(c) {
   buildGrid();
 }
 
+function sortColumn(c, dir) {
+  if (!S.rows.length) return;
+  closePopup();
+  snapshot();
+  const data = S.rows.slice(1);
+  data.sort(function(ra, rb) {
+    const va = ra[c] || '', vb = rb[c] || '';
+    const na = +va, nb = +vb;
+    const cmp = (va !== '' && vb !== '' && !isNaN(na) && !isNaN(nb))
+      ? na - nb : va.localeCompare(vb, undefined, { numeric: true });
+    return dir === 'asc' ? cmp : -cmp;
+  });
+  S.rows = [S.rows[0]].concat(data);
+  S.sort = null;
+  S.dirty = true; setTitle(); buildGrid();
+}
+
 // ── Large-text column detection ───────────────────────────────────────────────
 // Runs after all rows are loaded; flags columns with >100 distinct text values
 // so that hover-open is suppressed (click required) for those columns.
@@ -3183,6 +3202,9 @@ function headerContextMenu(e, c) {
   div.style.top  = y + 'px';
   const label = count > 1 ? 'Delete ' + count + ' Columns' : 'Delete Column';
   div.innerHTML =
+    '<div class="ctxitem" onclick="sortColumn(' + c + ',\'asc\')">Sort Ascending ↑</div>' +
+    '<div class="ctxitem" onclick="sortColumn(' + c + ',\'desc\')">Sort Descending ↓</div>' +
+    '<div class="ctxsep"></div>' +
     '<div class="ctxitem" onclick="insertColumn()">Insert Column Left</div>' +
     '<div class="ctxitem danger" onclick="deleteColumns()">' + label + '</div>';
   document.body.appendChild(div);

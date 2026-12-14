@@ -698,7 +698,7 @@ function makeTab(o) {
     rows: null, path: null, name: null, widths: [], filters: {}, dateFilters: {}, numFilters: {}, sort: null,
     dirty: false, cellSel: null, active: null, rowSel: [],
     scrollTop: 0, scrollLeft: 0,
-    undoState: null, redoState: null, prevSelState: null
+    undoStack: [], redoStack: [], prevSelState: null
   }, o || {});
 }
 
@@ -720,8 +720,8 @@ function saveTabState() {
   const gw = document.getElementById('gw');
   t.scrollTop  = gw ? gw.scrollTop  : 0;
   t.scrollLeft = gw ? gw.scrollLeft : 0;
-  t.undoState = undoState;
-  t.redoState = redoState;
+  t.undoStack = undoStack;
+  t.redoStack = redoStack;
   t.prevSelState = prevSelState;
 }
 
@@ -740,8 +740,8 @@ function restoreTabState(idx) {
   S.cellSel = null;
   S.active  = null;
   S.rowSel  = new Set(t.rowSel || []);
-  undoState    = t.undoState;
-  redoState    = t.redoState;
+  undoStack    = t.undoStack || [];
+  redoStack    = t.redoStack || [];
   prevSelState = t.prevSelState;
   loadingSession++;  // cancel any in-progress background parse for previous tab
   buildGrid();
@@ -1086,8 +1086,8 @@ let rnIsDragging = false;   // true once drag threshold exceeded on row number
 let rnDropIdx = undefined;  // raw row index before which to insert (null=end, undefined=not yet set)
 let prevSelState = null; // for efficient DOM diff during drag
 let valueColorsOn = true; // whether Yes/No/TBD cell coloring is active
-let undoState = null;   // { rows, widths } snapshot before last mutation
-let redoState = null;   // { rows, widths } snapshot available for redo
+let undoStack = [];     // [{ rows, widths }] snapshots before each mutation, oldest first
+let redoStack = [];     // [{ rows, widths }] snapshots available for redo
 let loadingSession = 0; // incremented on each load; background parse uses this to abort if a new file opens
 
 // ── Virtual scroll state ──────────────────────────────────────────────────────
@@ -1519,31 +1519,40 @@ function toCSV(rows) {
 }
 
 // ── Undo / Redo ───────────────────────────────────────────────────────────────
+function takeSnapshot() {
+  return { rows: S.rows.map(function(r) { return r.slice(); }), widths: S.widths.slice() };
+}
+
+// Call before every mutation. Multi-level: each call pushes one undo step, so e.g. cut,
+// paste, edit can be undone one at a time. Depth is capped by file size to bound memory
+// (up to 50 steps; fewer for very large files, never fewer than 2).
 function snapshot() {
-  undoState = { rows: S.rows.map(function(r) { return r.slice(); }), widths: S.widths.slice() };
-  redoState = null;
+  undoStack.push(takeSnapshot());
+  const cells = S.rows.length * (S.rows[0] ? S.rows[0].length : 1);
+  const maxDepth = Math.max(2, Math.min(50, Math.floor(1e7 / Math.max(1, cells))));
+  while (undoStack.length > maxDepth) undoStack.shift();
+  redoStack = [];
+}
+
+function applySnapshot(snap) {
+  const savedSel = S.cellSel ? { r1: S.cellSel.r1, c1: S.cellSel.c1, r2: S.cellSel.r2, c2: S.cellSel.c2 } : null;
+  const savedActive = S.active ? { r: S.active.r, c: S.active.c } : null;
+  S.rows = snap.rows; S.widths = snap.widths;
+  S.filters = {}; S.dateFilters = {}; S.numFilters = {}; S.searchFilters = {}; S.sort = null; S.cellSel = null; S.active = null; S.rowSel.clear();
+  S.dirty = true; setTitle(); buildGrid();
+  if (savedSel) { S.cellSel = savedSel; S.active = savedActive; updateSelDOM(); }
 }
 
 function undo() {
-  if (!undoState) return;
-  const savedSel = S.cellSel ? { r1: S.cellSel.r1, c1: S.cellSel.c1, r2: S.cellSel.r2, c2: S.cellSel.c2 } : null;
-  const savedActive = S.active ? { r: S.active.r, c: S.active.c } : null;
-  redoState = { rows: S.rows.map(function(r) { return r.slice(); }), widths: S.widths.slice() };
-  S.rows = undoState.rows; S.widths = undoState.widths; undoState = null;
-  S.filters = {}; S.dateFilters = {}; S.numFilters = {}; S.searchFilters = {}; S.sort = null; S.cellSel = null; S.active = null; S.rowSel.clear();
-  S.dirty = true; setTitle(); buildGrid();
-  if (savedSel) { S.cellSel = savedSel; S.active = savedActive; updateSelDOM(); }
+  if (!undoStack.length) return;
+  redoStack.push(takeSnapshot());
+  applySnapshot(undoStack.pop());
 }
 
 function redo() {
-  if (!redoState) return;
-  const savedSel = S.cellSel ? { r1: S.cellSel.r1, c1: S.cellSel.c1, r2: S.cellSel.r2, c2: S.cellSel.c2 } : null;
-  const savedActive = S.active ? { r: S.active.r, c: S.active.c } : null;
-  undoState = { rows: S.rows.map(function(r) { return r.slice(); }), widths: S.widths.slice() };
-  S.rows = redoState.rows; S.widths = redoState.widths; redoState = null;
-  S.filters = {}; S.dateFilters = {}; S.numFilters = {}; S.searchFilters = {}; S.sort = null; S.cellSel = null; S.active = null; S.rowSel.clear();
-  S.dirty = true; setTitle(); buildGrid();
-  if (savedSel) { S.cellSel = savedSel; S.active = savedActive; updateSelDOM(); }
+  if (!redoStack.length) return;
+  undoStack.push(takeSnapshot());
+  applySnapshot(redoStack.pop());
 }
 
 // ── Column width calculation ──────────────────────────────────────────────────
@@ -1687,7 +1696,7 @@ function initGrid(rows, filePath) {
   S.widths = calcColWidths(rows); // always sample first 201 rows — fast for any file size
   S.filters = {}; S.dateFilters = {}; S.numFilters = {}; S.searchFilters = {}; S.sort = null; S.rowSel = new Set();
   S.cellSel = null; S.active = null; S.dirty = false;
-  prevSelState = null; undoState = null; redoState = null;
+  prevSelState = null; undoStack = []; redoStack = [];
   largeTextCols = new Set();
   filterValCache = {};
   filterCountCache = {};

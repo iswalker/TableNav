@@ -1373,17 +1373,24 @@ window.addEventListener('DOMContentLoaded', async () => {
 
   document.addEventListener('copy', e => {
     if (inTextField(e)) return;
-    if (!S.cellSel) return;
-    const { r1, c1, r2, c2 } = S.cellSel;
-    const lines = [];
-    // Only rows currently visible (i.e. passing the filters) — never the hidden rows in between.
-    const copyRows = vis.filter(function(r) { return r >= r1 && r <= r2; });
-    for (const r of copyRows) {
-      if (!S.rows[r]) continue;
-      lines.push(Array.from({ length: c2 - c1 + 1 }, (_, i) => fmtCell(S.rows[r][c1 + i] || '') || '').join('\t'));
-    }
-    e.clipboardData.setData('text/plain', lines.join('\n'));
+    const rg = selRange();
+    if (!rg) return;
+    e.clipboardData.setData('text/plain', selToTSV(rg));
     e.preventDefault();
+  });
+
+  // Cut = copy, then clear the originals (visible selected cells only). Undoable.
+  // beforecut must be cancelled too, or the browser won't fire "cut" on non-editable content.
+  document.addEventListener('beforecut', e => {
+    if (!inTextField(e) && selRange()) e.preventDefault();
+  });
+  document.addEventListener('cut', e => {
+    if (inTextField(e)) return;
+    const rg = selRange();
+    if (!rg) return;
+    e.clipboardData.setData('text/plain', selToTSV(rg));
+    e.preventDefault();
+    clearSelCells();
   });
 
   // Paste into sheet
@@ -3491,13 +3498,31 @@ function moveRow(fromR, toR) {
   updateSelStats();
 }
 
+// The selected range: the multi-cell selection, or the single active cell.
+function selRange() {
+  if (S.cellSel) return S.cellSel;
+  if (S.active) return { r1: S.active.r, c1: S.active.c, r2: S.active.r, c2: S.active.c };
+  return null;
+}
+
+// Rows of the range that are actually visible (pass the filters), in display order —
+// never the hidden rows that sit between visible ones.
+function selVisibleRows(rg) {
+  return vis.filter(function(r) { return r >= rg.r1 && r <= rg.r2 && S.rows[r]; });
+}
+
+function selToTSV(rg) {
+  return selVisibleRows(rg).map(function(r) {
+    return Array.from({ length: rg.c2 - rg.c1 + 1 }, function(_, i) { return fmtCell(S.rows[r][rg.c1 + i] || '') || ''; }).join('\t');
+  }).join('\n');
+}
+
 function clearSelCells() {
-  if (!S.cellSel) return;
+  const rg = selRange();
+  if (!rg) return;
   snapshot();
-  const { r1, c1, r2, c2 } = S.cellSel;
-  for (let r = r1; r <= r2; r++) {
-    if (!S.rows[r]) continue;
-    for (let c = c1; c <= c2; c++) S.rows[r][c] = '';
+  for (const r of selVisibleRows(rg)) {
+    for (let c = rg.c1; c <= rg.c2; c++) S.rows[r][c] = '';
   }
   S.dirty = true; setTitle(); refreshRows();
 }

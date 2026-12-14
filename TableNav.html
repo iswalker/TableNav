@@ -1364,7 +1364,15 @@ window.addEventListener('DOMContentLoaded', async () => {
   });
 
   // Copy selection to clipboard
+  // True when the event came from a real text field (filter search box, days input, ...):
+  // those keep the browser's native copy/paste instead of the grid's.
+  const inTextField = function(e) {
+    const t = e.target;
+    return !!(t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.isContentEditable));
+  };
+
   document.addEventListener('copy', e => {
+    if (inTextField(e)) return;
     if (!S.cellSel) return;
     const { r1, c1, r2, c2 } = S.cellSel;
     const lines = [];
@@ -1379,6 +1387,7 @@ window.addEventListener('DOMContentLoaded', async () => {
   // Paste into sheet
   document.addEventListener('paste', e => {
     if (editing) return; // let the active input handle it
+    if (inTextField(e)) return; // e.g. the filter search box
     if (!S.active) return;
     e.preventDefault();
     const text = (e.clipboardData || window.clipboardData).getData('text/plain');

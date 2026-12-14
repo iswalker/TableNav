@@ -2638,15 +2638,26 @@ function openFilterEl(anchorEl, col, tok) {
 
     const allCb = div.querySelector('#fa');
     const itemCbs = [...div.querySelectorAll('.flist input[type=checkbox]:not(#fa)')];
+    // Options currently shown (a search can hide the rest).
+    const shownCbs = function() {
+      return itemCbs.filter(function(cb) { const it = cb.closest('.fitem'); return !it || it.style.display !== 'none'; });
+    };
     allCb.addEventListener('change', function() {
-      itemCbs.forEach(function(cb) { cb.checked = allCb.checked; });
+      // Select All applies to what is shown. With a search active, checking it selects just
+      // the matches (and clears the hidden ones) so the filter narrows to them.
+      const shown = new Set(shownCbs());
+      itemCbs.forEach(function(cb) {
+        if (shown.has(cb)) cb.checked = allCb.checked;
+        else if (allCb.checked) cb.checked = false;
+      });
       liveApplyFilter(col);
       const gtIn = div.querySelector('#fnum-gt');
       if (gtIn) { gtIn.value = ''; delete S.numFilters[col]; }
     });
     itemCbs.forEach(function(cb) {
       cb.addEventListener('change', function() {
-        allCb.checked = itemCbs.every(function(x) { return x.checked; });
+        const shown = shownCbs();
+        allCb.checked = shown.length > 0 && shown.every(function(x) { return x.checked; });
         liveApplyFilter(col);
         const gtIn = div.querySelector('#fnum-gt');
         if (gtIn) { gtIn.value = ''; delete S.numFilters[col]; }
@@ -2758,6 +2769,13 @@ function fltSearch(inp) {
     if (item.dataset.v === '__ALL__') return;
     item.style.display = item.dataset.v.toLowerCase().includes(t) ? '' : 'none';
   });
+  // Keep "(Select All)" reflecting only the options still shown.
+  const fa = popup.querySelector('#fa');
+  if (fa) {
+    const shown = [...popup.querySelectorAll('.fitem')].filter(function(i) { return i.dataset.v !== '__ALL__' && i.style.display !== 'none'; })
+      .map(function(i) { return i.querySelector('input[type=checkbox]'); });
+    fa.checked = shown.length > 0 && shown.every(function(c) { return c.checked; });
+  }
 }
 
 function liveApplyFilter(col) {

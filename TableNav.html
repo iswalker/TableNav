@@ -2720,9 +2720,7 @@ function openFilterEl(anchorEl, col, tok) {
       return [...div.querySelectorAll('.flist input[type=checkbox]')].filter(function(cb) { return cb.offsetParent !== null; });
     };
     if (t === srch && e.key === 'ArrowDown') {
-      let cbs = visibleCbs();
-      // While searching, skip "(Select All)": it would also tick the hidden, non-matching items.
-      if (srch.value) cbs = cbs.filter(function(cb) { return cb.id !== 'fa'; });
+      const cbs = visibleCbs();
       if (!cbs.length) return;
       e.preventDefault(); e.stopPropagation();
       cbs[0].focus();
@@ -2734,7 +2732,7 @@ function openFilterEl(anchorEl, col, tok) {
       if (i < 0) return;
       e.preventDefault(); e.stopPropagation();
       if (e.key === 'ArrowDown') { if (i + 1 < cbs.length) cbs[i + 1].focus(); }
-      else if (i > 0 && !(srch && srch.value && cbs[i - 1].id === 'fa')) cbs[i - 1].focus();
+      else if (i > 0) cbs[i - 1].focus();
       else if (srch) { srch.focus(); srch.selectionStart = srch.selectionEnd = srch.value.length; }
       return;
     }

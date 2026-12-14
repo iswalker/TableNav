@@ -21,3 +21,13 @@ Never commit `TableNav.new.exe` / `TableNav.session` (git-ignored temp files).
 Commit after every edit, without waiting to be asked (standing instruction from the owner).
 Keep commits small and focused — one logical change each; if the working tree holds the
 owner's unrelated in-progress edits, stage only your own hunks. Do not push unless asked.
+
+## Testing in a scratch instance
+
+Never let a test window appear in the foreground — it interrupts the owner while they work.
+Build/copy the app into a scratch folder and launch it with `TABLENAV_BACKGROUND=1` (window is
+shown without activation, off-screen, no taskbar entry; it also ignores activate/open raises).
+Drive and inspect it over WebView2's DevTools port (`WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=
+--remote-debugging-port=<port>`), use synthetic clipboard events with their own `DataTransfer`
+rather than the real clipboard, and stop the scratch process when done. Note the scratch exe
+must be built from the current `TableNav.cs` for the flag to exist.

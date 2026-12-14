@@ -1376,7 +1376,9 @@ window.addEventListener('DOMContentLoaded', async () => {
     if (!S.cellSel) return;
     const { r1, c1, r2, c2 } = S.cellSel;
     const lines = [];
-    for (let r = r1; r <= r2; r++) {
+    // Only rows currently visible (i.e. passing the filters) — never the hidden rows in between.
+    const copyRows = vis.filter(function(r) { return r >= r1 && r <= r2; });
+    for (const r of copyRows) {
       if (!S.rows[r]) continue;
       lines.push(Array.from({ length: c2 - c1 + 1 }, (_, i) => fmtCell(S.rows[r][c1 + i] || '') || '').join('\t'));
     }

@@ -146,6 +146,7 @@ class TabXApp : ApplicationContext {
     }
 
     void ShowWindow() {
+        if (TabXForm.IsBackground) return; // background (test) mode never raises the window
         if (mainForm != null && !mainForm.IsDisposed) {
             if (mainForm.WindowState == FormWindowState.Minimized)
                 mainForm.WindowState = FormWindowState.Normal;
@@ -250,7 +251,7 @@ class TabXApp : ApplicationContext {
         try {
             mainForm.Invoke((Action)(() => {
                 ShowWindow();
-                mainForm.WindowState = FormWindowState.Maximized;
+                if (!TabXForm.IsBackground) mainForm.WindowState = FormWindowState.Maximized;
                 mainForm.ExecuteScript("openTabFromServer(\"" + escaped + "\")");
             }));
         } catch {}
@@ -786,6 +787,13 @@ class TabXForm : Form {
 
     const int DWMWA_CAPTION_COLOR = 35;
 
+    // Test/automation aid: with TABLENAV_BACKGROUND=1 the window never takes focus, stays
+    // off-screen and out of the taskbar, so a scratch instance can run without interrupting
+    // whoever is at the keyboard. Off by default; normal launches are unaffected.
+    internal static readonly bool IsBackground =
+        Environment.GetEnvironmentVariable("TABLENAV_BACKGROUND") == "1";
+    protected override bool ShowWithoutActivation { get { return IsBackground; } }
+
     WebView2 webView;
     public WebView2 WebView { get { return webView; } }
 
@@ -793,7 +801,13 @@ class TabXForm : Form {
         Text = "TableNav";
         Size = new Size(1200, 800);
         MinimumSize = new Size(640, 480);
-        StartPosition = FormStartPosition.CenterScreen;
+        if (IsBackground) {
+            StartPosition = FormStartPosition.Manual;
+            Location = new Point(-32000, -32000);
+            ShowInTaskbar = false;
+        } else {
+            StartPosition = FormStartPosition.CenterScreen;
+        }
 
         webView = new WebView2();
         webView.Dock = DockStyle.Fill;
@@ -810,7 +824,7 @@ class TabXForm : Form {
                     "WebView2 could not initialize.\n\nEnsure Microsoft Edge is installed and up to date.\n\n" + ex.Message,
                     "TableNav — WebView2 Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
             }
-            WindowState = FormWindowState.Maximized;
+            if (!IsBackground) WindowState = FormWindowState.Maximized;
         };
     }
 

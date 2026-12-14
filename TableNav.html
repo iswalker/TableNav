@@ -86,6 +86,8 @@ body {
   color: #888;
 }
 #empty h2 { font-size: 18px; font-weight: 600; color: #555; }
+#empty a#open-existing { color: var(--accent); text-decoration: none; cursor: pointer; }
+#empty a#open-existing:hover { text-decoration: underline; }
 #empty.h { display: none; }
 
 /* ── Table ── */
@@ -600,7 +602,8 @@ body.is-dragging, body.is-dragging * { cursor: grabbing !important; }
 <div id="gw">
   <div id="empty">
     <h2>TableNav</h2>
-    <p>Drag &amp; drop a CSV or XLSX file here, or double-click to open</p>
+    <p><a href="#" id="open-existing" onclick="pickAndOpenFile(event)">Open Existing File</a></p>
+    <input type="file" id="open-fallback" accept=".csv,.tsv,.txt,.xlsx" style="display:none">
     <p style="font-size:11px;color:#aaa">or click <strong>+</strong> in the toolbar to create a new file</p>
   </div>
   <div id="loading-overlay"><div id="loading-popup"><div class="spinner"></div><span>Loading&hellip;</span></div></div>
@@ -779,6 +782,34 @@ async function loadXlsxSheets(resp, xlsxPath) {
     activeTabIdx = firstTabIdx;
     restoreTabState(firstTabIdx);
     renderTabBar();
+  }
+}
+
+// Open a File object from a drop or a browser file chooser. These carry no full path, so the
+// tab is named after the file and Save will ask where to save (same as drag-and-drop).
+async function openLocalFile(f) {
+  if (/\.xlsx$/i.test(f.name)) {
+    const buf = await new Promise((res, rej) => { const fr = new FileReader(); fr.onload = ev => res(ev.target.result); fr.onerror = rej; fr.readAsArrayBuffer(f); });
+    const resp = await fetch('/api/convert-xlsx', { method: 'POST', headers: { 'Content-Type': 'application/octet-stream' }, body: buf });
+    if (resp.ok) await loadXlsxSheets(resp, f.name);
+    else alert('Could not convert XLSX file.');
+  } else {
+    const r = new FileReader(); r.onload = ev => load(ev.target.result, f.name); r.readAsText(f);
+  }
+}
+
+// "Open Existing File" link: the server shows the standard Windows Open dialog and returns the
+// full path, so the file opens as a normal tab and Save writes back in place.
+async function pickAndOpenFile(e) {
+  if (e) e.preventDefault();
+  try {
+    const res = await fetch('/api/pick', { method: 'POST' });
+    if (res.status === 404) { document.getElementById('open-fallback').click(); return; } // older exe
+    const j = await res.json();
+    if (j.ok && j.path) await openTab(j.path);
+    else if (!j.cancelled) alert('Could not open the file dialog' + (j.error ? ': ' + j.error : '.'));
+  } catch (err) {
+    alert('Could not open the file dialog: ' + err.message);
   }
 }
 
@@ -1171,16 +1202,14 @@ window.addEventListener('DOMContentLoaded', async () => {
   window.addEventListener('drop', async e => {
     e.preventDefault(); dd = 0; dov(false);
     const f = e.dataTransfer.files[0];
-    if (f) {
-      if (/\.xlsx$/i.test(f.name)) {
-        const buf = await new Promise((res, rej) => { const fr = new FileReader(); fr.onload = ev => res(ev.target.result); fr.onerror = rej; fr.readAsArrayBuffer(f); });
-        const resp = await fetch('/api/convert-xlsx', { method: 'POST', headers: { 'Content-Type': 'application/octet-stream' }, body: buf });
-        if (resp.ok) await loadXlsxSheets(resp, f.name);
-        else alert('Could not convert XLSX file.');
-      } else {
-        const r = new FileReader(); r.onload = ev => load(ev.target.result, f.name); r.readAsText(f);
-      }
-    }
+    if (f) await openLocalFile(f);
+  });
+
+  // Fallback chooser for an exe that predates /api/pick (see pickAndOpenFile).
+  document.getElementById('open-fallback').addEventListener('change', async function() {
+    const f = this.files[0];
+    this.value = '';
+    if (f) await openLocalFile(f);
   });
 
   // ── Drag-select ────────────────────────────────────────────────────────────

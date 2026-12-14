@@ -227,6 +227,8 @@ class TabXApp : ApplicationContext {
             HandleSession(ctx);
         } else if (method == "POST" && path == "/api/restart") {
             HandleRestart(ctx);
+        } else if (method == "POST" && path == "/api/pick") {
+            HandlePick(ctx);
         } else if (method == "POST" && path == "/api/rebuild-prepare") {
             HandleRebuildPrepare(ctx);
         } else if (method == "POST" && path == "/api/rebuild-ready") {
@@ -337,6 +339,43 @@ class TabXApp : ApplicationContext {
             Send(ctx, 500, "application/json; charset=utf-8",
                 "{\"ok\":false,\"error\":\"" + JsonEsc(ex.Message) + "\"}");
         }
+    }
+
+    // Standard Windows "Open" dialog; returns the chosen full path (the page then opens it as a tab).
+    void HandlePick(HttpListenerContext ctx) {
+        ReadBody(ctx);
+        string selPath = null;
+
+        var t = new Thread(() => {
+            var dlg = new OpenFileDialog();
+            dlg.Filter = "CSV Files (*.csv)|*.csv|Excel Files (*.xlsx)|*.xlsx|Text Files (*.tsv;*.txt)|*.tsv;*.txt|All Files (*.*)|*.*";
+            dlg.Title = "Open File — TableNav";
+            dlg.CheckFileExists = true;
+            dlg.Multiselect = false;
+            try {
+                string last = currentPath ?? ReadLastPath();
+                if (!string.IsNullOrEmpty(last) && Directory.Exists(Path.GetDirectoryName(last)))
+                    dlg.InitialDirectory = Path.GetDirectoryName(last);
+                else
+                    dlg.InitialDirectory = Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments);
+            } catch {}
+            using (var owner = new Form {
+                TopMost = true, ShowInTaskbar = false,
+                Size = new Size(1, 1), StartPosition = FormStartPosition.Manual,
+                Location = new Point(-32000, -32000)
+            }) {
+                owner.Show();
+                if (dlg.ShowDialog(owner) == DialogResult.OK) selPath = dlg.FileName;
+            }
+        });
+        t.SetApartmentState(ApartmentState.STA);
+        t.Start();
+        t.Join();
+
+        if (selPath == null)
+            Send(ctx, 200, "application/json; charset=utf-8", "{\"ok\":false,\"cancelled\":true}");
+        else
+            Send(ctx, 200, "application/json; charset=utf-8", "{\"ok\":true,\"path\":\"" + JsonEsc(selPath) + "\"}");
     }
 
     void HandleSaveAs(HttpListenerContext ctx) {

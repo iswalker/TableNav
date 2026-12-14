@@ -10,3 +10,7 @@ TableNav.exe.WebView2/
 
 # Build artifacts (optional — comment out if you want to ship the .exe)
 # TableNav.exe
+
+# Scripted-rebuild temp files
+TableNav.new.exe
+TableNav.session

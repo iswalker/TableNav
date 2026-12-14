@@ -963,13 +963,51 @@ function showRestartDialog() {
   box.querySelector('[data-act="saveall"]').focus();
 }
 
-function doRestart() {
+// Paths of all open tabs, active tab first (the server reopens the first one as the
+// initial file and the rest through /api/session).
+function sessionPaths() {
   saveTabState();
   const activePath = tabs[activeTabIdx] ? tabs[activeTabIdx].path : null;
   const otherPaths = tabs
     .filter(function(t, i) { return i !== activeTabIdx && t.path; })
     .map(function(t) { return t.path; });
-  const paths = (activePath ? [activePath] : []).concat(otherPaths);
+  return (activePath ? [activePath] : []).concat(otherPaths);
+}
+
+// Called by the server (via rebuild.ps1) before it swaps in a freshly built exe.
+// Saves every dirty tab with no dialogs, then reports the open tabs back so the new
+// instance can reopen them. Reports an abort instead if anything can't be saved silently.
+async function prepareForRebuild() {
+  try {
+    if (editing) commitEdit();
+    saveTabState();
+    const canSaveSilently = function(p) { return p && /[/\\]/.test(p) && !/\.xlsx$/i.test(p); };
+    // Check everything first so we don't save half the tabs and then abort.
+    for (let i = 0; i < tabs.length; i++) {
+      if (tabs[i].dirty && !canSaveSilently(tabs[i].path)) {
+        const name = (tabs[i].path || 'an untitled tab').replace(/.*[/\\]/, '');
+        throw new Error('"' + name + '" has unsaved changes but no CSV path to save to — save it manually first');
+      }
+    }
+    const startIdx = activeTabIdx;
+    for (let i = 0; i < tabs.length; i++) {
+      if (!tabs[i].dirty) continue;
+      if (i !== activeTabIdx) switchTab(i);
+      await saveFile(false);
+      if (S.dirty) throw new Error('Could not save "' + String(S.path || '').replace(/.*[/\\]/, '') + '"');
+    }
+    if (activeTabIdx !== startIdx) switchTab(startIdx);
+    await fetch('/api/rebuild-ready', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(sessionPaths())
+    });
+  } catch (err) {
+    fetch('/api/rebuild-abort', { method: 'POST', body: String(err && err.message || err) }).catch(function() {});
+  }
+}
+
+function doRestart() {
+  const paths = sessionPaths();
   fetch('/api/restart', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },

@@ -1,17 +1,21 @@
 @echo off
 setlocal
 
+:: Optional first argument: output path (defaults to TableNav.exe next to this script).
+:: rebuild.ps1 uses this to build beside a running TableNav.exe, which is locked.
+set OUT=%~1
+if "%OUT%"=="" set OUT=%~dp0TableNav.exe
+
 :: Use the 64-bit compiler if available, fall back to 32-bit
 set CSC=C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe
 if not exist "%CSC%" set CSC=C:\Windows\Microsoft.NET\Framework\v4.0.30319\csc.exe
 
 if not exist "%CSC%" (
     echo ERROR: csc.exe not found. .NET Framework 4 does not appear to be installed.
-    pause
     exit /b 1
 )
 
-echo Building TableNav.exe ...
+echo Building %OUT% ...
 "%CSC%" ^
     /target:winexe ^
     /optimize ^
@@ -23,7 +27,7 @@ echo Building TableNav.exe ...
     /reference:System.Xml.Linq.dll ^
     /reference:"%~dp0Microsoft.Web.WebView2.Core.dll" ^
     /reference:"%~dp0Microsoft.Web.WebView2.WinForms.dll" ^
-    /out:"%~dp0TableNav.exe" ^
+    /out:"%OUT%" ^
     "%~dp0TableNav.cs" ^
     "%~dp0AssemblyInfo.cs"
 
@@ -34,6 +38,6 @@ if %ERRORLEVEL% neq 0 (
 )
 
 echo.
-echo Build successful!  TableNav.exe is ready.
+echo Build successful!  %OUT% is ready.
 echo Run register.bat to add "Open With" support for .csv files.
 echo.

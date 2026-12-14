@@ -226,6 +226,12 @@ class TabXApp : ApplicationContext {
             HandleSession(ctx);
         } else if (method == "POST" && path == "/api/restart") {
             HandleRestart(ctx);
+        } else if (method == "POST" && path == "/api/rebuild-prepare") {
+            HandleRebuildPrepare(ctx);
+        } else if (method == "POST" && path == "/api/rebuild-ready") {
+            HandleRebuildResult(ctx, true);
+        } else if (method == "POST" && path == "/api/rebuild-abort") {
+            HandleRebuildResult(ctx, false);
         } else {
             ctx.Response.StatusCode = 404;
             ctx.Response.Close();
@@ -403,11 +409,10 @@ class TabXApp : ApplicationContext {
         Send(ctx, 200, "application/json; charset=utf-8", sb.ToString());
     }
 
-    void HandleRestart(HttpListenerContext ctx) {
-        string body = ReadBody(ctx);
-        // Body is a JSON array of path strings — parse with a simple regex-free approach.
+    // Body is a JSON array of path strings — parse with a simple regex-free approach.
+    // Only paths that currently exist on disk are returned.
+    static List<string> ParsePaths(string body) {
         var paths = new List<string>();
-        // Strip outer brackets and split on quoted strings.
         int i = 0;
         while (i < body.Length) {
             if (body[i] == '"') {
@@ -423,6 +428,73 @@ class TabXApp : ApplicationContext {
             }
             i++;
         }
+        return paths;
+    }
+
+    // ── Scripted rebuild support (used by rebuild.ps1) ───────────────────────
+    // rebuild.ps1 POSTs /api/rebuild-prepare. We ask the page to save every dirty tab
+    // (no dialogs) and report back via /api/rebuild-ready (paths of open tabs, active
+    // first) or /api/rebuild-abort (reason). On success the session file is written and
+    // this instance quits WITHOUT relaunching — the script swaps the exe and relaunches.
+    readonly object rebuildLock = new object();
+    ManualResetEvent rebuildSignal;
+    bool rebuildOk;
+    string rebuildMessage;
+    string[] rebuildPaths;
+
+    void HandleRebuildPrepare(HttpListenerContext ctx) {
+        ReadBody(ctx);
+        var signal = new ManualResetEvent(false);
+        lock (rebuildLock) {
+            if (rebuildSignal != null) {
+                Send(ctx, 409, "application/json; charset=utf-8",
+                    "{\"ok\":false,\"error\":\"A rebuild is already in progress\"}");
+                return;
+            }
+            rebuildSignal = signal; rebuildOk = false; rebuildMessage = null; rebuildPaths = null;
+        }
+        try {
+            if (mainForm == null || mainForm.IsDisposed) {
+                Send(ctx, 500, "application/json; charset=utf-8", "{\"ok\":false,\"error\":\"No window\"}");
+                return;
+            }
+            mainForm.Invoke((Action)(() => mainForm.ExecuteScript("prepareForRebuild()")));
+            if (!signal.WaitOne(60000)) {
+                Send(ctx, 504, "application/json; charset=utf-8",
+                    "{\"ok\":false,\"error\":\"Timed out waiting for TableNav to save (is a dialog open in the window?)\"}");
+                return;
+            }
+            bool ok; string msg; string[] paths;
+            lock (rebuildLock) { ok = rebuildOk; msg = rebuildMessage; paths = rebuildPaths; }
+            if (!ok) {
+                Send(ctx, 409, "application/json; charset=utf-8",
+                    "{\"ok\":false,\"error\":\"" + JsonEsc(msg ?? "Aborted") + "\"}");
+                return;
+            }
+            WriteSession(paths ?? new string[0]);
+            Send(ctx, 200, "application/json; charset=utf-8", "{\"ok\":true}");
+            try { mainForm.Invoke((Action)Quit); } catch {}
+        } finally {
+            lock (rebuildLock) { rebuildSignal = null; }
+            signal.Close();
+        }
+    }
+
+    void HandleRebuildResult(HttpListenerContext ctx, bool ok) {
+        string body = ReadBody(ctx);
+        lock (rebuildLock) {
+            if (rebuildSignal != null) {
+                rebuildOk = ok;
+                if (ok) rebuildPaths = ParsePaths(body).ToArray();
+                else rebuildMessage = body;
+                try { rebuildSignal.Set(); } catch {}
+            }
+        }
+        Send(ctx, 200, "application/json; charset=utf-8", "{\"ok\":true}");
+    }
+
+    void HandleRestart(HttpListenerContext ctx) {
+        var paths = ParsePaths(ReadBody(ctx));
         WriteSession(paths.ToArray());
         // Delete port file so the new instance doesn't forward to us.
         try { File.Delete(Path.Combine(exeDir, "TableNav.port")); } catch {}

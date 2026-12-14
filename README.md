@@ -28,6 +28,14 @@ TableNav.exe
 
 `build.bat` compiles `TableNav.cs` using the .NET Framework C# compiler (`csc.exe`). The resulting `TableNav.exe` embeds an HTTP server that serves `TableNav.html` to the WebView2 control.
 
+### Rebuilding while TableNav is open
+
+```
+powershell -ExecutionPolicy Bypass -File rebuild.ps1
+```
+
+Compiles to a temp exe first (a failed build never closes the app). If TableNav is running, it saves all unsaved tabs, closes, swaps in the new exe and relaunches with the same tabs open (active tab preserved). If a dirty tab has no CSV path to save to, the restart is aborted and nothing is closed. If none of `TableNav.cs`, `AssemblyInfo.cs`, `Logo.ico` or `build.bat` changed (e.g. you only edited `TableNav.html`), the script does nothing and leaves the running app alone — the exe serves `TableNav.html` from disk, so just reload the page. Flags: `-Force` rebuilds and restarts regardless, `-Run` launches TableNav even if it wasn't running.
+
 ## File registration (optional)
 
 Run `register.bat` (as Administrator) to associate `.csv` and `.xlsx` files with TableNav so they open on double-click. Run `unregister.bat` to remove the association.

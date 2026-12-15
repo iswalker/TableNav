@@ -1549,7 +1549,23 @@ function toCSV(rows) {
 
 // ── Undo / Redo ───────────────────────────────────────────────────────────────
 function takeSnapshot() {
-  return { rows: S.rows.map(function(r) { return r.slice(); }), widths: S.widths.slice() };
+  return { rows: S.rows.map(function(r) { return r.slice(); }), widths: S.widths.slice(), view: viewState() };
+}
+
+// Filters + sort are keyed by column index. Undo/redo leave them alone (filtering is not an undoable
+// edit, so Ctrl-Z after "filter, edit" must undo the edit, not clear the filter). Only when the column
+// count differs from the snapshot's (column add/delete) do the indices mean something else, so then the
+// view state saved with the snapshot is restored instead.
+function viewState() {
+  const cp = function(o, f) { const out = {}; for (const k in o) out[k] = f(o[k]); return out; };
+  return {
+    nc: S.rows[0] ? S.rows[0].length : 0,
+    filters: cp(S.filters, function(v) { return new Set(v); }),
+    dateFilters: cp(S.dateFilters, function(v) { return Object.assign({}, v); }),
+    numFilters: cp(S.numFilters, function(v) { return Object.assign({}, v); }),
+    searchFilters: Object.assign({}, S.searchFilters),
+    sort: S.sort ? Object.assign({}, S.sort) : null
+  };
 }
 
 // Call before every mutation. Multi-level: each call pushes one undo step, so e.g. cut,
@@ -1566,8 +1582,13 @@ function snapshot() {
 function applySnapshot(snap) {
   const savedSel = S.cellSel ? { r1: S.cellSel.r1, c1: S.cellSel.c1, r2: S.cellSel.r2, c2: S.cellSel.c2 } : null;
   const savedActive = S.active ? { r: S.active.r, c: S.active.c } : null;
+  const sameCols = !snap.view || snap.view.nc === (S.rows[0] ? S.rows[0].length : 0);
   S.rows = snap.rows; S.widths = snap.widths;
-  S.filters = {}; S.dateFilters = {}; S.numFilters = {}; S.searchFilters = {}; S.sort = null; S.cellSel = null; S.active = null; S.rowSel.clear();
+  if (!sameCols) {
+    const v = snap.view;
+    S.filters = v.filters; S.dateFilters = v.dateFilters; S.numFilters = v.numFilters; S.searchFilters = v.searchFilters; S.sort = v.sort;
+  }
+  S.cellSel = null; S.active = null; S.rowSel.clear();
   S.dirty = true; setTitle(); buildGrid();
   if (savedSel) { S.cellSel = savedSel; S.active = savedActive; updateSelDOM(); }
 }

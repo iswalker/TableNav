@@ -2945,17 +2945,24 @@ function openFilterEl(anchorEl, col, tok) {
 
 function fltSearch(inp) {
   const t = inp.value.toLowerCase();
-  popup.querySelectorAll('.fitem').forEach(item => {
-    if (item.dataset.v === '__ALL__') return;
-    item.style.display = item.dataset.v.toLowerCase().includes(t) ? '' : 'none';
+  const items = [...popup.querySelectorAll('.fitem')].filter(function(i) { return i.dataset.v !== '__ALL__'; });
+  const cbOf = function(i) { return i.querySelector('input[type=checkbox]'); };
+  // Remember the selection from before the search began, so clearing the box restores it.
+  if (t && !inp._pre) inp._pre = new Map(items.map(function(i) { return [cbOf(i), cbOf(i).checked]; }));
+  items.forEach(function(item) {
+    const match = item.dataset.v.toLowerCase().includes(t);
+    item.style.display = match ? '' : 'none';
+    // Searching selects exactly the matches (so Enter applies the filter to them).
+    if (t) cbOf(item).checked = match;
   });
+  if (!t && inp._pre) { items.forEach(function(i) { const cb = cbOf(i); if (inp._pre.has(cb)) cb.checked = inp._pre.get(cb); }); inp._pre = null; }
   // Keep "(Select All)" reflecting only the options still shown.
   const fa = popup.querySelector('#fa');
   if (fa) {
-    const shown = [...popup.querySelectorAll('.fitem')].filter(function(i) { return i.dataset.v !== '__ALL__' && i.style.display !== 'none'; })
-      .map(function(i) { return i.querySelector('input[type=checkbox]'); });
+    const shown = items.filter(function(i) { return i.style.display !== 'none'; }).map(cbOf);
     fa.checked = shown.length > 0 && shown.every(function(c) { return c.checked; });
   }
+  if (popup.dataset.col !== undefined) liveApplyFilter(+popup.dataset.col);
 }
 
 function liveApplyFilter(col) {

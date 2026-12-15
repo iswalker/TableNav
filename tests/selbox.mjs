@@ -22,6 +22,6 @@ try {
   await t.ev("S.filters[0]=new Set(['v101','v103','v105']); refreshRows(); setCellSel(1,0,300,1)"); // sanity: filtered range doesn't throw
   await t.ev("clearCellSel(); S.filters={}; refreshRows(); setCellSel(125,1,128,3); document.getElementById('gw').scrollTop=24*118"); await t.wait(300);
   const shot = await t.send('Page.captureScreenshot', { format: 'png', clip: { x: 0, y: 0, width: 700, height: 300, scale: 1 } });
-  fs.writeFileSync(process.env.SHOT || 'selbox.png', Buffer.from(shot.result.data, 'base64'));
+  if (process.env.SHOT) fs.writeFileSync(process.env.SHOT, Buffer.from(shot.result.data, 'base64'));
 } finally { await t.stop(); }
 process.exit(fails ? 1 : 0);

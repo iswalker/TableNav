@@ -1437,16 +1437,19 @@ window.addEventListener('DOMContentLoaded', async () => {
     const pr = pRows.length;
     const pc = Math.max.apply(null, pRows.map(function(r) { return r.length; }));
 
-    const startR = S.cellSel ? S.cellSel.r1 : S.active.r;
-    const startC = S.cellSel ? S.cellSel.c1 : S.active.c;
+    // Only visible (filter-passing) rows are paste targets: hidden rows between/after the visible
+    // ones are never written to. Targets are walked in display order.
+    const rg = selRange();
+    const selRows = selVisibleRows(rg);
+    if (!selRows.length) return;
+    const startC = rg.c1;
     // Excel-style fill: if the selection is an exact multiple of the clipboard block
     // (e.g. one copied value into a multi-cell selection), tile the block across it.
-    const selH = S.cellSel ? S.cellSel.r2 - S.cellSel.r1 + 1 : 1;
-    const selW = S.cellSel ? S.cellSel.c2 - S.cellSel.c1 + 1 : 1;
+    const selH = selRows.length;
+    const selW = rg.c2 - rg.c1 + 1;
     const tile = (selH > pr || selW > pc) && selH >= pr && selW >= pc && selH % pr === 0 && selW % pc === 0;
     const outH = tile ? selH : pr;
     const outW = tile ? selW : pc;
-    const endR = startR + outH - 1;
     const endC = startC + outW - 1;
 
     snapshot(); // before any mutation
@@ -1459,8 +1462,14 @@ window.addEventListener('DOMContentLoaded', async () => {
     }
     const nc = S.rows[0].length;
 
-    // Extend rows if needed; normalise all row lengths
-    while (S.rows.length <= endR) S.rows.push(Array(nc).fill(''));
+    // Target rows: consecutive visible rows from the top of the selection; past the last visible
+    // row, new rows are appended.
+    const vp = visMap.get(selRows[0]);
+    const tgt = [];
+    for (let i = 0; i < outH; i++) {
+      if (vp + i < vis.length) tgt.push(vis[vp + i]);
+      else { S.rows.push(Array(nc).fill('')); tgt.push(S.rows.length - 1); }
+    }
     for (let r = 1; r < S.rows.length; r++) {
       while (S.rows[r].length < nc) S.rows[r].push('');
     }
@@ -1470,9 +1479,10 @@ window.addEventListener('DOMContentLoaded', async () => {
       const src = pRows[i % pr];
       for (let j = 0; j < outW; j++) {
         const v = src[j % pc];
-        if (v !== undefined) S.rows[startR + i][startC + j] = v;
+        if (v !== undefined) S.rows[tgt[i]][startC + j] = v;
       }
     }
+    const startR = Math.min.apply(null, tgt), endR = Math.max.apply(null, tgt);
 
     S.dirty = true; setTitle();
     S.cellSel = null; S.active = null;

@@ -1947,6 +1947,8 @@ function computeVis() {
     const { c, dir } = S.sort;
     vis.sort((a, b) => {
       const va = S.rows[a][c] || '', vb = S.rows[b][c] || '';
+      // Blanks always sort after populated values, in either direction.
+      if (va === '' || vb === '') return va === vb ? 0 : (va === '' ? 1 : -1);
       const na = +va, nb = +vb;
       const cmp = (va !== '' && vb !== '' && !isNaN(na) && !isNaN(nb))
         ? na - nb : va.localeCompare(vb, undefined, { numeric: true });
@@ -2407,6 +2409,8 @@ function sortColumn(c, dir) {
   const data = S.rows.slice(1);
   data.sort(function(ra, rb) {
     const va = ra[c] || '', vb = rb[c] || '';
+    // Blanks always sort after populated values, in either direction.
+    if (va === '' || vb === '') return va === vb ? 0 : (va === '' ? 1 : -1);
     const na = +va, nb = +vb;
     const cmp = (va !== '' && vb !== '' && !isNaN(na) && !isNaN(nb))
       ? na - nb : va.localeCompare(vb, undefined, { numeric: true });

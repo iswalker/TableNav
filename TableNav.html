@@ -186,7 +186,7 @@ td.rn {
 td.rn:hover { background: #d4e6f1; }
 tr.rs td.rn { background: #c8d8f4; }
 /* Row label of a selected row / column label of a selected column (see updateSelHL) */
-td.rn.rh { background: #c8d8f4; color: #1a3d7c; font-weight: 600; box-shadow: inset -2px 0 0 var(--accent), inset 0 -1px 0 var(--border); }
+td.rn.rh { background: #c8d8f4; color: #1a3d7c; font-weight: 600; }
 
 /* ── Data cells ── */
 td.dc {
@@ -409,6 +409,9 @@ body.is-dragging, body.is-dragging * { cursor: grabbing !important; }
 #sstat { margin-left: auto; color: #444; }
 
 /* Selection corner handle */
+/* 1px outline around a multi-cell selection (positioned by updateSelBox, clipped to the grid body) */
+#sel-clip { display: none; position: fixed; overflow: hidden; pointer-events: none; z-index: 7; }
+#sel-box { position: absolute; box-sizing: border-box; border: 1px solid var(--accent); pointer-events: none; }
 #sel-handle {
   display: none;
   position: fixed;
@@ -1058,6 +1061,8 @@ function showLanding() {
   if (lo) lo.classList.add('h');
   const sh = document.getElementById('sel-handle');
   if (sh) sh.style.display = 'none';
+  const sc = document.getElementById('sel-clip');
+  if (sc) sc.style.display = 'none';
   setEnabled(false);
   renderTabBar();
 }
@@ -2104,6 +2109,7 @@ function renderVirt() {
   document.getElementById('tb').innerHTML = h;
   prevSelState = null;
   updateSelHL();
+  updateSelBox();
 }
 
 // Highlight the column and row labels that line up with the selected range (or the active cell),
@@ -2114,7 +2120,7 @@ function updateSelHL() {
   const a = S.active;
   const rg = S.cellSel || (a ? { r1: a.r, c1: a.c, r2: a.r, c2: a.c } : null);
   const css = rg
-    ? '#gh th:nth-child(n+' + (rg.c1 + 2) + '):nth-child(-n+' + (rg.c2 + 2) + '){background:#c8d8f4;color:#1a3d7c;box-shadow:inset 0 -2px 0 var(--accent)}'
+    ? '#gh th:nth-child(n+' + (rg.c1 + 2) + '):nth-child(-n+' + (rg.c2 + 2) + '){background:#c8d8f4;color:#1a3d7c}'
     : '';
   if (css !== _selHlCss) { _selHlCss = css; document.getElementById('selhl-style').textContent = css; }
   const tb = document.getElementById('tb');
@@ -2174,6 +2180,7 @@ function setColSel(c1, c2) {
     });
     updateSelHL();
   }
+  updateSelBox();
   colSel = { c1: c1, c2: c2 };
   // Single style-element update instead of per-cell class mutations — O(1) DOM writes regardless of row count
   const thParts = [], tdParts = [];
@@ -2294,7 +2301,40 @@ function updateSelDOM() {
   updateSelHL();
 }
 
+// 1px border around the whole selected range (only for multi-cell selections). Rows are placed by
+// position (ROW_H per visible row) so it still lines up when the range's edge rows aren't rendered;
+// the clip box keeps it inside the grid body, under the header and row-number column.
+function updateSelBox() {
+  const clip = document.getElementById('sel-clip');
+  if (!clip) return;
+  const hide = function() { clip.style.display = 'none'; };
+  const sel = S.cellSel;
+  if (!sel || (sel.r1 === sel.r2 && sel.c1 === sel.c2)) return hide();
+  const rows = selVisibleRows(sel);
+  if (!rows.length) return hide();
+  const v1 = visMap.get(rows[0]), v2 = visMap.get(rows[rows.length - 1]);
+  const th1 = document.querySelector('#gh th[data-c="' + sel.c1 + '"]');
+  const th2 = document.querySelector('#gh th[data-c="' + sel.c2 + '"]');
+  const cx = document.querySelector('#gh th.cx');
+  const gh = document.getElementById('gh'), gw = document.getElementById('gw'), tb = document.getElementById('tb');
+  if (v1 === undefined || !th1 || !th2 || !cx || !gh || !gw || !tb) return hide();
+  const gwR = gw.getBoundingClientRect();
+  const cxR = cx.getBoundingClientRect(); // (the sticky th, not the thead, which scrolls away)
+  const cl = cxR.right, ct = cxR.bottom;
+  const cr = gwR.left + gw.clientWidth, cb = gwR.top + gw.clientHeight;
+  if (cr <= cl || cb <= ct) return hide();
+  clip.style.cssText = 'display:block;left:' + cl + 'px;top:' + ct + 'px;width:' + (cr - cl) + 'px;height:' + (cb - ct) + 'px';
+  const x1 = th1.getBoundingClientRect().left, x2 = th2.getBoundingClientRect().right;
+  const y1 = tb.getBoundingClientRect().top + v1 * ROW_H;
+  const box = document.getElementById('sel-box');
+  box.style.left = (x1 - cl) + 'px';
+  box.style.top = (y1 - ct) + 'px';
+  box.style.width = (x2 - x1) + 'px';
+  box.style.height = ((v2 - v1 + 1) * ROW_H) + 'px';
+}
+
 function updateSelHandle() {
+  updateSelBox();
   const h = document.getElementById('sel-handle');
   if (!h) return;
   const sel = S.cellSel;
@@ -3160,6 +3200,7 @@ function startRz(e, col) {
     const el = document.getElementById('cw' + rz.col);
     if (el) el.style.width = w + 'px';
     updateTableWidth();
+    updateSelHandle();
   };
   const up = () => { rz = null; document.removeEventListener('mousemove', move); document.removeEventListener('mouseup', up); };
   document.addEventListener('mousemove', move);
@@ -5131,6 +5172,7 @@ document.addEventListener('DOMContentLoaded', function() {
   ipWireDropZones();
 });
 </script>
+<div id="sel-clip"><div id="sel-box"></div></div>
 <div id="sel-handle"></div>
 </body>
 </html>

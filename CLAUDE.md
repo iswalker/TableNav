@@ -25,12 +25,20 @@ Keep commits small and focused — one logical change each; if the working tree 
 owner's unrelated in-progress edits, stage only your own hunks. Push to origin after every
 commit, also without being asked (standing instruction from the owner).
 
-## Testing in a scratch instance
+## Testing
 
 Never let a test window appear in the foreground — it interrupts the owner while they work.
-Build/copy the app into a scratch folder and launch it with `TABLENAV_BACKGROUND=1` (window is
-shown without activation, off-screen, no taskbar entry; it also ignores activate/open raises).
-Drive and inspect it over WebView2's DevTools port (`WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=
---remote-debugging-port=<port>`), use synthetic clipboard events with their own `DataTransfer`
-rather than the real clipboard, and stop the scratch process when done. Note the scratch exe
-must be built from the current `TableNav.cs` for the flag to exist.
+
+**HTML/JS-layer changes (`TableNav.html`) — test headless, no exe at all.** Use `tests/harness.mjs`:
+it serves `TableNav.html` from a stub server standing in for the `/api/*` endpoints and drives it in
+a *headless* Edge/Chrome over DevTools (no window can ever appear). Write a throwaway script (see
+`tests/smoke.mjs` for the pattern: `start({csv})`, `t.ev(js)`, `t.key(...)`, `t.paste(text)`,
+`t.stop()`), run it with `node`, and always `stop()` in a `finally`. Add regression checks to
+`tests/smoke.mjs` when they are worth keeping. Synthetic clipboard events only — never the real clipboard.
+
+**Core build changes (`TableNav.cs` etc.) — only these need the real exe.** Build/copy the app into
+a scratch folder and launch it with `TABLENAV_BACKGROUND=1` (window is shown without activation,
+off-screen, no taskbar entry; it also ignores activate/open raises). Drive it over WebView2's
+DevTools port (`WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=--remote-debugging-port=<port>`) and stop the
+scratch process when done. The scratch exe must be built from the current `TableNav.cs` for the
+flag to exist. Things the stub can't cover (real file dialogs, save-as, rebuild/restart) belong here.

@@ -3065,6 +3065,23 @@ function syncFilterBtns() {
 
 function closePopup() { if (popup) { popup.remove(); popup = null; } popupSavedState = null; }
 
+// Typing while a filter popup is open goes to its Search box, even if it wasn't clicked yet.
+// (Real inputs — the search box itself, "Greater than", days — keep their own keystrokes; Space on
+// a focused checkbox still toggles it.) The grid's own key handler never sees these keys.
+document.addEventListener('keydown', function(e) {
+  if (!popup || e.ctrlKey || e.metaKey || e.altKey || e.key.length !== 1) return;
+  const t = e.target;
+  if (t && (t.tagName === 'TEXTAREA' || (t.tagName === 'INPUT' && t.type !== 'checkbox'))) return;
+  if (e.key === ' ' && t && t.type === 'checkbox') return;
+  if (e.key === ' ' && !popup.querySelector('.fsrch').value) return; // Space with nothing typed: toggle-hovered-item handler
+  const srch = popup.querySelector('.fsrch');
+  if (!srch) return;
+  e.stopPropagation();
+  srch.focus();
+  // Keep any existing text; typing appends at the caret (end).
+  srch.selectionStart = srch.selectionEnd = srch.value.length;
+}, true);
+
 // Enter → confirm and close; Esc → restore pre-open state and close.
 document.addEventListener('keydown', function(e) {
   if (!popup) return;

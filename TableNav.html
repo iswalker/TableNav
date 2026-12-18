@@ -2195,10 +2195,10 @@ function setColSel(c1, c2) {
 
 function setCellSel(r1, c1, r2, c2) {
   clearColSel();
-  if (S.rowSel.size) {
-    S.rowSel.clear();
-    document.querySelectorAll('tr.rs').forEach(function(tr) { tr.classList.remove('rs'); });
-  }
+  S.rowSel.clear();
+  // Always strip the row highlight classes: callers (e.g. the drag-select mousedown) may have
+  // emptied rowSel already, which would otherwise leave the old rows painted as selected.
+  document.querySelectorAll('tr.rs').forEach(function(tr) { tr.classList.remove('rs'); });
   S.cellSel = { r1, c1, r2, c2 };
   S.active = { r: dragOrigin ? dragOrigin.r : r1, c: dragOrigin ? dragOrigin.c : c1 };
   updateSelDOM();
@@ -3585,11 +3585,12 @@ function headerContextMenu(e, c) {
   div.style.left = x + 'px';
   div.style.top  = y + 'px';
   const label = count > 1 ? 'Delete ' + count + ' Columns' : 'Delete Column';
+  const insLabel = count > 1 ? 'Insert ' + count + ' Columns Left' : 'Insert Column Left';
   div.innerHTML =
     '<div class="ctxitem" onclick="sortColumn(' + c + ',\'asc\')">Sort Ascending ↑</div>' +
     '<div class="ctxitem" onclick="sortColumn(' + c + ',\'desc\')">Sort Descending ↓</div>' +
     '<div class="ctxsep"></div>' +
-    '<div class="ctxitem" onclick="insertColumn()">Insert Column Left</div>' +
+    '<div class="ctxitem" onclick="insertColumn()">' + insLabel + '</div>' +
     '<div class="ctxitem danger" onclick="deleteColumns()">' + label + '</div>';
   document.body.appendChild(div);
   popup = div;
@@ -3615,8 +3616,9 @@ function rowContextMenu(e, r) {
   div.style.left = x + 'px';
   div.style.top  = y + 'px';
   const label = count > 1 ? 'Delete ' + count + ' Rows' : 'Delete Row';
+  const insLabel = count > 1 ? 'Insert ' + count + ' Rows Before' : 'Insert Row Before';
   div.innerHTML =
-    '<div class="ctxitem" onclick="insertRow()">Insert Row Before</div>' +
+    '<div class="ctxitem" onclick="insertRow()">' + insLabel + '</div>' +
     '<div class="ctxitem danger" onclick="delRows()">' + label + '</div>';
   document.body.appendChild(div);
   popup = div;
@@ -3651,22 +3653,22 @@ function insertColumn() {
   closePopup();
   if (!colSel) return;
   const c = colSel.c1; // insert LEFT of the leftmost selected column
-  const colName = 'Column ' + (c + 1); // 1-based position label
+  const n = colSel.c2 - colSel.c1 + 1; // as many columns as are selected
   snapshot();
-  S.rows[0].splice(c, 0, colName);
-  for (let r = 1; r < S.rows.length; r++) S.rows[r].splice(c, 0, '');
-  S.widths.splice(c, 0, Math.min(200, Math.max(50, colName.length * 7 + 28)));
-  const nf = {}, nd = {}, nn = {};
-  for (const ci of Object.keys(S.filters))     { const n = +ci; nf[n < c ? n : n + 1] = S.filters[ci]; }
-  for (const ci of Object.keys(S.dateFilters)) { const n = +ci; nd[n < c ? n : n + 1] = S.dateFilters[ci]; }
-  for (const ci of Object.keys(S.numFilters))  { const n = +ci; nn[n < c ? n : n + 1] = S.numFilters[ci]; }
-  S.filters = nf; S.dateFilters = nd; S.numFilters = nn;
-  if (S.sort && S.sort.c >= c) S.sort.c += 1;
+  for (let k = 0; k < n; k++) {
+    const colName = 'Column ' + (c + k + 1); // 1-based position label
+    S.rows[0].splice(c + k, 0, colName);
+    for (let r = 1; r < S.rows.length; r++) S.rows[r].splice(c + k, 0, '');
+    S.widths.splice(c + k, 0, Math.min(200, Math.max(50, colName.length * 7 + 28)));
+  }
+  const shift = function(o) { const out = {}; for (const ci of Object.keys(o)) { const x = +ci; out[x < c ? x : x + n] = o[ci]; } return out; };
+  S.filters = shift(S.filters); S.dateFilters = shift(S.dateFilters); S.numFilters = shift(S.numFilters); S.searchFilters = shift(S.searchFilters);
+  if (S.sort && S.sort.c >= c) S.sort.c += n;
   clearColSel();
   S.rowSel.clear(); S.cellSel = null; S.active = null;
   S.dirty = true; setTitle();
   buildGrid();
-  // Open the header editor so the user can immediately rename the column
+  // Open the header editor on the first new column so the user can immediately rename it
   const th = document.querySelector('#gh th[data-c="' + c + '"]');
   if (th) startHeaderEdit(c, th);
 }
@@ -3684,9 +3686,11 @@ function insertRow() {
   if (!S.rowSel.size) return;
   // Insert before the earliest selected row (minimum index, skip row 0 header)
   const minRow = Math.max(1, Math.min(...S.rowSel));
+  const n = S.rowSel.size; // as many rows as are selected
   snapshot();
-  const blankRow = new Array(S.rows[0].length).fill('');
-  S.rows.splice(minRow, 0, blankRow);
+  const blanks = [];
+  for (let k = 0; k < n; k++) blanks.push(new Array(S.rows[0].length).fill(''));
+  S.rows.splice(minRow, 0, ...blanks);
   clearColSel();
   S.rowSel.clear(); S.cellSel = null; S.active = null;
   S.dirty = true; setTitle(); refreshRows();

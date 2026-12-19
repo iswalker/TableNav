@@ -4022,7 +4022,8 @@ function extendColSel(dir) {
 
 // ── Keyboard ─────────────────────────────────────────────────────────────────
 function onKey(e) {
-  if ((e.ctrlKey || e.metaKey) && e.key === 'r') { e.preventDefault(); restartApp(); return; }
+  // F5 / Ctrl-F5 / Ctrl-Shift-R would reload the page, which quits the app: treat them as Restart (Ctrl-R).
+  if (e.key === 'F5' || ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'r')) { e.preventDefault(); restartApp(); return; }
   if ((e.ctrlKey || e.metaKey) && e.key === 'w') {
     e.preventDefault();
     if (tabs.length > 0) closeTabWithConfirm(activeTabIdx);

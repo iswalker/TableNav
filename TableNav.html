@@ -129,7 +129,7 @@ th.cx {
   line-height: 1.3;
   font-size: 12px;
   color: #222;
-  cursor: grab;
+  cursor: default;
 }
 .fb {
   position: absolute;
@@ -177,14 +177,14 @@ td.rn {
   position: sticky;
   left: 0;
   z-index: 5;
-  cursor: grab;
+  cursor: default;
   user-select: none;
   vertical-align: middle;
   will-change: transform;
   box-shadow: inset 0 -1px 0 var(--border);
 }
 td.rn:hover { background: #d4e6f1; }
-tr.rs td.rn { background: #c8d8f4; }
+tr.rs td.rn { background: #c8d8f4; cursor: grab; } /* selected rows can be dragged to move */
 /* Row label of a selected row / column label of a selected column (see updateSelHL) */
 td.rn.rh { background: #c8d8f4; color: #1a3d7c; font-weight: 600; }
 
@@ -1115,6 +1115,7 @@ let dragX = 0, dragY = 0;
 let dragScrollRaf = null;
 let dragScrollLastTime = 0;
 let rnDragStart = null, rnDragRaf = null;
+let rnMode = null;        // 'select' (drag extends the row selection) | 'move' (drag a selected row to reorder)
 let rnSelAnchor = null;   // anchor row-index for shift-arrow row-sel extension
 let colSelAnchor = null;  // anchor col-index for shift-arrow col-sel extension
 let hdrDragX0 = 0, hdrDragY0 = 0; // mousedown position for drag threshold
@@ -1252,11 +1253,28 @@ window.addEventListener('DOMContentLoaded', async () => {
     dragX = e.clientX; dragY = e.clientY;
 
     // ── Row-number drag ──────────────────────────────────────────────────────
-    if (rnDragStart !== null && !(e.buttons & 1)) { rnDragStart = null; rnIsDragging = false; hideDragLines(); return; }
+    if (rnDragStart !== null && !(e.buttons & 1)) { rnDragStart = null; rnIsDragging = false; rnMode = null; hideDragLines(); return; }
+    if (rnDragStart !== null && rnMode === 'select') {
+      // Dragging across row numbers selects the rows from the start row to the one under the cursor.
+      const trs = Array.from(document.querySelectorAll('#tb tr[data-r]'));
+      if (!trs.length) return;
+      let tr = trs.find(function(t) { const b = t.getBoundingClientRect(); return dragY >= b.top && dragY < b.bottom; });
+      if (!tr) tr = dragY < trs[0].getBoundingClientRect().top ? trs[0] : trs[trs.length - 1];
+      const si = visMap.get(rnSelAnchor), ti = visMap.get(+tr.dataset.r);
+      if (si === undefined || ti === undefined) return;
+      const next = new Set();
+      for (let vi = Math.min(si, ti); vi <= Math.max(si, ti); vi++) next.add(vis[vi]);
+      if (next.size !== S.rowSel.size || [...next].some(function(x) { return !S.rowSel.has(x); })) {
+        S.rowSel = next;
+        document.querySelectorAll('tr[data-r]').forEach(function(t) { t.classList.toggle('rs', S.rowSel.has(+t.dataset.r)); });
+        updateSelStats();
+      }
+      return;
+    }
     if (rnDragStart !== null) {
-      // Check drag threshold
+      // 'move' mode: dragging a row that is already selected reorders the selected rows.
       if (!rnIsDragging) {
-        if (Math.abs(dragY - rnDragY0) > 4) rnIsDragging = true;
+        if (Math.abs(dragY - rnDragY0) > 4) { rnIsDragging = true; document.body.classList.add('is-dragging'); }
         else return;
       }
       if (rnDragRaf) return;
@@ -1311,9 +1329,18 @@ window.addEventListener('DOMContentLoaded', async () => {
   document.addEventListener('mouseup', function() {
     dragOrigin = null;
     if (rnDragStart !== null) {
-      if (rnIsDragging && rnDropIdx !== undefined) moveRow(rnDragStart, rnDropIdx);
+      if (rnMode === 'move' && rnIsDragging && rnDropIdx !== undefined) moveRows([...S.rowSel].sort(function(a, b) { return a - b; }), rnDropIdx);
+      else if (rnMode === 'move') {
+        // A plain click (no drag) on an already-selected row: click the sole row again to deselect,
+        // otherwise narrow the selection to that row.
+        const only = S.rowSel.size === 1;
+        S.rowSel.clear();
+        if (!only) S.rowSel.add(rnDragStart);
+        document.querySelectorAll('tr[data-r]').forEach(function(tr) { tr.classList.toggle('rs', S.rowSel.has(+tr.dataset.r)); });
+        updateSelStats();
+      }
       else updateSelStats();
-      rnDragStart = null; rnIsDragging = false; rnDropIdx = undefined;
+      rnDragStart = null; rnIsDragging = false; rnDropIdx = undefined; rnMode = null;
       document.body.classList.remove('is-dragging');
     }
     hideDragLines();
@@ -1321,6 +1348,7 @@ window.addEventListener('DOMContentLoaded', async () => {
 
   // ── Header column drag-select ─────────────────────────────────────────────
   let hdrDragStart = null, hdrDragRaf = null, hdrDragX = 0, hdrDragY = 0, hdrDragThs = null;
+  let hdrMode = null; // 'select' (drag extends the column selection) | 'move' (drag selected columns to reorder)
   document.getElementById('gh').addEventListener('mousedown', function(e) {
     if (e.button !== 0) return;
     const th = e.target.closest('th[data-c]');
@@ -1337,24 +1365,39 @@ window.addEventListener('DOMContentLoaded', async () => {
     hdrDragStart = c;
     hdrIsDragging = false;
     hdrDropGap = null;
-    colSelAnchor = c;
     hdrDragX = e.clientX; hdrDragY = e.clientY;
     hdrDragX0 = e.clientX; hdrDragY0 = e.clientY;
-    document.body.classList.add('is-dragging');
     // Cache th elements once so the RAF fallback doesn't re-query the DOM each frame
     hdrDragThs = Array.from(document.querySelectorAll('#gh th[data-c]'));
-    setColSel(c, c);
-    updateSelStats();
+    if (colSel && c >= colSel.c1 && c <= colSel.c2) {
+      // Pressed on an already-selected column: keep the selection; dragging moves the selected columns.
+      hdrMode = 'move';
+    } else {
+      // Otherwise select it, and dragging across headers extends the selection.
+      hdrMode = 'select';
+      colSelAnchor = c;
+      setColSel(c, c);
+      updateSelStats();
+    }
   });
   document.addEventListener('mousemove', function(e) {
     if (hdrDragStart === null || !(e.buttons & 1)) {
-      if (hdrDragStart !== null) { hdrDragStart = null; hdrIsDragging = false; hideDragLines(); }
+      if (hdrDragStart !== null) { hdrDragStart = null; hdrIsDragging = false; hdrMode = null; hideDragLines(); }
       return;
     }
     hdrDragX = e.clientX; hdrDragY = e.clientY;
-    // Check drag threshold
+    if (hdrMode === 'select') {
+      if (!hdrDragThs || !hdrDragThs.length) return;
+      let th = hdrDragThs.find(function(t) { const b = t.getBoundingClientRect(); return hdrDragX >= b.left && hdrDragX < b.right; });
+      if (!th) th = hdrDragX < hdrDragThs[0].getBoundingClientRect().left ? hdrDragThs[0] : hdrDragThs[hdrDragThs.length - 1];
+      const c = +th.dataset.c;
+      setColSel(Math.min(hdrDragStart, c), Math.max(hdrDragStart, c));
+      updateSelStats();
+      return;
+    }
+    // 'move' mode: check drag threshold
     if (!hdrIsDragging) {
-      if (Math.abs(hdrDragX - hdrDragX0) > 4) hdrIsDragging = true;
+      if (Math.abs(hdrDragX - hdrDragX0) > 4) { hdrIsDragging = true; document.body.classList.add('is-dragging'); }
       else return;
     }
     if (hdrDragRaf) return;
@@ -1388,10 +1431,16 @@ window.addEventListener('DOMContentLoaded', async () => {
   });
   document.addEventListener('mouseup', function() {
     if (hdrDragStart !== null) {
-      if (hdrIsDragging && hdrDropGap !== null) moveColumn(hdrDragStart, hdrDropGap);
+      if (hdrMode === 'move' && hdrIsDragging && hdrDropGap !== null && colSel) moveColumns(colSel.c1, colSel.c2, hdrDropGap);
+      else if (hdrMode === 'move') {
+        // Plain click on an already-selected column: narrow the selection to it.
+        colSelAnchor = hdrDragStart;
+        setColSel(hdrDragStart, hdrDragStart);
+        updateSelStats();
+      }
       else updateSelStats();
     }
-    hdrDragStart = null; hdrIsDragging = false; hdrDropGap = null; hdrDragThs = null;
+    hdrDragStart = null; hdrIsDragging = false; hdrDropGap = null; hdrDragThs = null; hdrMode = null;
     hideDragLines();
     document.body.classList.remove('is-dragging');
   });
@@ -2190,6 +2239,7 @@ function setColSel(c1, c2) {
   }
   document.getElementById('colsel-style').textContent =
     thParts.join(',') + '{background:#c8d8f4!important}' +
+    thParts.map(function(x) { return x + ' .hn'; }).join(',') + '{cursor:grab}' + // selected columns can be dragged to move
     tdParts.join(',') + '{background:var(--sel-bg)!important}';
 }
 
@@ -3426,7 +3476,7 @@ function rnDragDown(e, r) {
   if (e.ctrlKey || e.metaKey) {
     // Ctrl+click: toggle individual row, no drag
     if (S.rowSel.has(r)) S.rowSel.delete(r); else S.rowSel.add(r);
-    rnDragStart = null; rnIsDragging = false;
+    rnDragStart = null; rnIsDragging = false; rnMode = null;
   } else if (e.shiftKey && rnSelAnchor !== null) {
     // Shift+click: range-select from anchor to r
     const si = visMap.get(rnSelAnchor), ti = visMap.get(r);
@@ -3434,21 +3484,22 @@ function rnDragDown(e, r) {
       S.rowSel.clear();
       for (let vi = Math.min(si, ti); vi <= Math.max(si, ti); vi++) S.rowSel.add(vis[vi]);
     }
-    rnDragStart = null; rnIsDragging = false;
+    rnDragStart = null; rnIsDragging = false; rnMode = null;
   } else {
-    // Normal click / drag start
-    if (S.rowSel.size === 1 && S.rowSel.has(r)) {
-      S.rowSel.clear();
-      rnDragStart = null; rnIsDragging = false;
+    // Plain press. On a row that is NOT selected: select it, and dragging extends the selection
+    // (like dragging across cells). On an already-selected row: keep the selection, and dragging
+    // moves the selected rows (a click without dragging is resolved on mouseup).
+    rnDragStart = r;
+    rnDragY0 = e.clientY;
+    rnIsDragging = false;
+    rnDropIdx = undefined;
+    if (S.rowSel.has(r)) {
+      rnMode = 'move';
     } else {
+      rnMode = 'select';
       S.rowSel.clear();
       S.rowSel.add(r);
-      rnDragStart = r;
-      rnDragY0 = e.clientY;
       rnSelAnchor = r;
-      rnIsDragging = false;
-      rnDropIdx = undefined;
-      document.body.classList.add('is-dragging');
     }
   }
   document.querySelectorAll('tr[data-r]').forEach(function(tr) {
@@ -3701,66 +3752,63 @@ function hideDragLines() {
   document.getElementById('row-drag-line').style.display = 'none';
 }
 
-function moveColumn(fromC, toGap) {
-  // toGap is the gap index 0..nc before which the column lands
-  if (toGap === fromC || toGap === fromC + 1) return; // no-op: dropping on itself
+function moveColumns(c1, c2, toGap) {
+  // Move the contiguous block c1..c2 so it lands before gap toGap (0..nc).
+  const n = c2 - c1 + 1;
+  if (toGap >= c1 && toGap <= c2 + 1) return; // no-op: dropping onto itself
   snapshot();
-  // After removing fromC, the effective insert index shifts if moving right
-  const insertAt = toGap > fromC ? toGap - 1 : toGap;
-  // Move cell values in every row
+  const insertAt = toGap > c2 ? toGap - n : toGap; // index of the block's first column afterwards
   for (let r = 0; r < S.rows.length; r++) {
-    const val = S.rows[r].splice(fromC, 1)[0];
-    S.rows[r].splice(insertAt, 0, val);
+    const blk = S.rows[r].splice(c1, n);
+    S.rows[r].splice(insertAt, 0, ...blk);
   }
-  // Move column width
-  const w = S.widths.splice(fromC, 1)[0];
-  S.widths.splice(insertAt, 0, w);
-  // Remap column-based state
+  const w = S.widths.splice(c1, n);
+  S.widths.splice(insertAt, 0, ...w);
+  // Remap column-indexed state
   function remapC(c) {
-    if (c === fromC) return insertAt;
-    if (fromC < insertAt && c > fromC && c <= insertAt) return c - 1;
-    if (fromC > insertAt && c >= insertAt && c < fromC) return c + 1;
-    return c;
+    if (c >= c1 && c <= c2) return insertAt + (c - c1);
+    let k = c > c2 ? c - n : c;   // index once the block is removed
+    return k >= insertAt ? k + n : k;
   }
-  const nf = {}, nd = {}, nn = {};
-  for (const ci of Object.keys(S.filters))     nf[remapC(+ci)] = S.filters[ci];
-  for (const ci of Object.keys(S.dateFilters)) nd[remapC(+ci)] = S.dateFilters[ci];
-  for (const ci of Object.keys(S.numFilters))  nn[remapC(+ci)] = S.numFilters[ci];
-  S.filters = nf; S.dateFilters = nd; S.numFilters = nn;
+  const remap = function(o) { const out = {}; for (const ci of Object.keys(o)) out[remapC(+ci)] = o[ci]; return out; };
+  S.filters = remap(S.filters); S.dateFilters = remap(S.dateFilters); S.numFilters = remap(S.numFilters); S.searchFilters = remap(S.searchFilters);
   if (S.sort) S.sort.c = remapC(S.sort.c);
   clearColSel();
   S.cellSel = null; S.active = null; S.rowSel.clear();
   S.dirty = true; setTitle();
   buildGrid();
-  // Re-select the moved column
-  setColSel(insertAt, insertAt);
+  // Re-select the moved columns
+  setColSel(insertAt, insertAt + n - 1);
   colSelAnchor = insertAt;
   updateSelStats();
 }
 
-function moveRow(fromR, toR) {
-  // fromR: raw row index to move; toR: raw row index before which to insert (null = end)
-  if (toR === fromR || toR === fromR + 1) return; // no-op: dropping on itself
-  if (fromR === 0) return; // can't move the header row
+function moveRows(rows, toR) {
+  // rows: sorted raw row indices to move (header excluded); toR: raw row index before which they
+  // land (null = end). The moved rows keep their relative order and end up adjacent.
+  rows = rows.filter(function(r) { return r >= 1 && r < S.rows.length; });
+  if (!rows.length) return;
+  const lo = rows[0], hi = rows[rows.length - 1];
+  const contiguous = hi - lo + 1 === rows.length;
+  if (contiguous && toR !== null && toR >= lo && toR <= hi + 1) return; // no-op: dropping onto itself
+  if (contiguous && toR === null && hi === S.rows.length - 1) return;
   snapshot();
-  const row = S.rows.splice(fromR, 1)[0];
-  // Adjust insertion index after removal
-  let insertAt;
-  if (toR === null) {
-    insertAt = S.rows.length; // append at end
-  } else {
-    insertAt = toR > fromR ? toR - 1 : toR;
-    if (insertAt < 1) insertAt = 1; // keep header at 0
-  }
-  S.rows.splice(insertAt, 0, row);
+  const set = new Set(rows);
+  const moving = rows.map(function(r) { return S.rows[r]; });
+  const kept = [];  // [row, originalIndex]
+  S.rows.forEach(function(row, i) { if (!set.has(i)) kept.push([row, i]); });
+  let ins = kept.length; // append at end
+  if (toR !== null) { ins = 0; while (ins < kept.length && kept[ins][1] < toR) ins++; }
+  if (ins < 1) ins = 1; // keep the header at 0
+  S.rows = kept.slice(0, ins).map(function(k) { return k[0]; }).concat(moving, kept.slice(ins).map(function(k) { return k[0]; }));
   S.rowSel.clear(); S.cellSel = null; S.active = null;
   S.dirty = true; setTitle(); refreshRows();
-  // Re-select the moved row
-  S.rowSel.add(insertAt);
+  // Re-select the moved rows
+  for (let i = 0; i < moving.length; i++) S.rowSel.add(ins + i);
   document.querySelectorAll('tr[data-r]').forEach(function(tr) {
     tr.classList.toggle('rs', S.rowSel.has(+tr.dataset.r));
   });
-  rnSelAnchor = insertAt;
+  rnSelAnchor = ins;
   updateSelStats();
 }
 
@@ -4234,6 +4282,10 @@ function syncRowColCounts() {
   if (colSel) {
     selCols = colSel.c2 - colSel.c1 + 1;
     selRows = shown;
+  } else if (S.rowSel.size) {
+    // Whole rows selected via the row numbers: N rows across every column
+    selRows = S.rowSel.size;
+    selCols = nc;
   } else if (S.cellSel && (S.cellSel.r1 !== S.cellSel.r2 || S.cellSel.c1 !== S.cellSel.c2)) {
     const visSet = new Set(vis);
     let rc = 0;

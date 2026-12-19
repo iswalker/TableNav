@@ -13,6 +13,7 @@ using System.Drawing;
 using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Xml.Linq;
+using Microsoft.Web.WebView2.Core;
 using Microsoft.Web.WebView2.WinForms;
 
 class Program {
@@ -857,6 +858,21 @@ class TabXForm : Form {
         Load += async (s, e) => {
             try {
                 await webView.EnsureCoreWebView2Async(null);
+                // The browser's right-click "Refresh" would reload the page, and a page unload quits
+                // the whole app. Make it behave like Ctrl-R (the in-app Restart) instead.
+                webView.CoreWebView2.ContextMenuRequested += (cs, ca) => {
+                    var items = ca.MenuItems;
+                    for (int i = 0; i < items.Count; i++) {
+                        if (items[i].Name == "reload") {
+                            var refresh = webView.CoreWebView2.Environment.CreateContextMenuItem(
+                                "Refresh", null, CoreWebView2ContextMenuItemKind.Command);
+                            refresh.CustomItemSelected += (rs, ra) => ExecuteScript("restartApp()");
+                            items.RemoveAt(i);
+                            items.Insert(i, refresh);
+                            break;
+                        }
+                    }
+                };
                 webView.CoreWebView2.Navigate(url);
             } catch (Exception ex) {
                 MessageBox.Show(

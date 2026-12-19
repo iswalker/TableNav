@@ -1482,12 +1482,33 @@ window.addEventListener('DOMContentLoaded', async () => {
   // Paste into sheet
   document.addEventListener('paste', e => {
     if (editing) return; // let the active input handle it
+    const t = e.target;
+    const clip = function() { return (e.clipboardData || window.clipboardData).getData('text/plain'); };
+    // Header name being edited: a multi-cell clipboard (a copied grid) pastes as a grid starting
+    // at that column's header; plain single-line text still goes into the textarea natively.
+    const hth = t && t.tagName === 'TEXTAREA' && t.closest ? t.closest('#gh th[data-c]') : null;
+    if (hth) {
+      const txt = clip();
+      if (txt && /[\t\n\r]/.test(txt.replace(/\r?\n$/, ''))) {
+        e.preventDefault();
+        const c = +hth.dataset.c;
+        pasteGrid(txt, { c1: c, c2: c });
+      }
+      return;
+    }
     if (inTextField(e)) return; // e.g. the filter search box
-    if (!S.active) return;
+    if (!S.active && !colSel) return;
     e.preventDefault();
-    const text = (e.clipboardData || window.clipboardData).getData('text/plain');
+    const text = clip();
     if (!text) return;
+    // With whole columns selected (header click), the clipboard's first row becomes the headers.
+    pasteGrid(text, S.active ? null : { c1: colSel.c1, c2: colSel.c2 });
+  });
 
+  // Paste a TSV block. hdr = null: into the selected body cells (visible rows only). hdr = {c1,c2}:
+  // anchored at the column header — the block's first row replaces the headers, the rest fills the
+  // rows below.
+  function pasteGrid(text, hdr) {
     // Parse TSV / plain text
     const pRows = text.replace(/\r\n/g, '\n').replace(/\r/g, '\n')
       .replace(/\n$/, '').split('\n').map(row => row.split('\t'));
@@ -1496,19 +1517,19 @@ window.addEventListener('DOMContentLoaded', async () => {
 
     // Only visible (filter-passing) rows are paste targets: hidden rows between/after the visible
     // ones are never written to. Targets are walked in display order.
-    const rg = selRange();
-    const selRows = selVisibleRows(rg);
-    if (!selRows.length) return;
-    const startC = rg.c1;
-    // Excel-style fill: if the selection is an exact multiple of the clipboard block
-    // (e.g. one copied value into a multi-cell selection), tile the block across it.
-    const selH = selRows.length;
-    const selW = rg.c2 - rg.c1 + 1;
-    // Each dimension tiles independently: a selection taller (or wider) than the clipboard block
-    // repeats it when it is an exact multiple; otherwise that dimension pastes the block once at its
-    // natural size (so 1x3 copied, then 4 rows x 1 col selected, fills 4 rows x 3 cols).
-    const outH = selH > pr && selH % pr === 0 ? selH : pr;
-    const outW = selW > pc && selW % pc === 0 ? selW : pc;
+    let selRows = null, startC, selW, selH = pr;
+    if (hdr) {
+      startC = hdr.c1; selW = hdr.c2 - hdr.c1 + 1;
+    } else {
+      const rg = selRange();
+      selRows = selVisibleRows(rg);
+      if (!selRows.length) return;
+      startC = rg.c1; selW = rg.c2 - rg.c1 + 1; selH = selRows.length;
+    }
+    // Excel-style fill: a selection larger than the clipboard block repeats the block until the
+    // selection is full (the last repeat may be partial). A smaller selection pastes the whole block.
+    const outH = hdr ? pr : (selH > pr ? selH : pr);
+    const outW = selW > pc ? selW : pc;
     const endC = startC + outW - 1;
 
     snapshot(); // before any mutation
@@ -1521,34 +1542,37 @@ window.addEventListener('DOMContentLoaded', async () => {
     }
     const nc = S.rows[0].length;
 
-    // Target rows: consecutive visible rows from the top of the selection; past the last visible
-    // row, new rows are appended.
-    const vp = visMap.get(selRows[0]);
+    // Target rows: consecutive visible rows from the top of the selection (or, for a header paste,
+    // the header row then the first visible rows); past the last visible row, new rows are appended.
     const tgt = [];
+    let vp = hdr ? 0 : visMap.get(selRows[0]);
     for (let i = 0; i < outH; i++) {
-      if (vp + i < vis.length) tgt.push(vis[vp + i]);
+      if (hdr && i === 0) { tgt.push(0); continue; }
+      if (vp < vis.length) tgt.push(vis[vp++]);
       else { S.rows.push(Array(nc).fill('')); tgt.push(S.rows.length - 1); }
     }
     for (let r = 1; r < S.rows.length; r++) {
       while (S.rows[r].length < nc) S.rows[r].push('');
     }
 
-    // Write pasted values
+    // Write pasted values (an empty pasted header cell keeps the existing header)
     for (let i = 0; i < outH; i++) {
       const src = pRows[i % pr];
       for (let j = 0; j < outW; j++) {
         const v = src[j % pc];
-        if (v !== undefined) S.rows[tgt[i]][startC + j] = v;
+        if (v === undefined || (tgt[i] === 0 && v.trim() === '')) continue;
+        S.rows[tgt[i]][startC + j] = tgt[i] === 0 ? v.trim() : v;
       }
     }
-    const startR = Math.min.apply(null, tgt), endR = Math.max.apply(null, tgt);
 
     S.dirty = true; setTitle();
     S.cellSel = null; S.active = null;
+    clearColSel();
     S.widths = calcColWidths(S.rows);
     buildGrid();
-    setCellSel(startR, startC, endR, endC);
-  });
+    if (hdr) { setColSel(startC, endC); colSelAnchor = startC; updateSelStats(); }
+    else setCellSel(Math.min.apply(null, tgt), startC, Math.max.apply(null, tgt), endC);
+  }
 
   // ── Virtual scroll handler ──────────────────────────────────────────────────
   const gwEl = document.getElementById('gw');

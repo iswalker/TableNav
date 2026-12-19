@@ -1504,9 +1504,11 @@ window.addEventListener('DOMContentLoaded', async () => {
     // (e.g. one copied value into a multi-cell selection), tile the block across it.
     const selH = selRows.length;
     const selW = rg.c2 - rg.c1 + 1;
-    const tile = (selH > pr || selW > pc) && selH >= pr && selW >= pc && selH % pr === 0 && selW % pc === 0;
-    const outH = tile ? selH : pr;
-    const outW = tile ? selW : pc;
+    // Each dimension tiles independently: a selection taller (or wider) than the clipboard block
+    // repeats it when it is an exact multiple; otherwise that dimension pastes the block once at its
+    // natural size (so 1x3 copied, then 4 rows x 1 col selected, fills 4 rows x 3 cols).
+    const outH = selH > pr && selH % pr === 0 ? selH : pr;
+    const outW = selW > pc && selW % pc === 0 ? selW : pc;
     const endC = startC + outW - 1;
 
     snapshot(); // before any mutation

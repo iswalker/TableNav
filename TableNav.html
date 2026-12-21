@@ -3315,11 +3315,45 @@ function editCell(r, c) {
   editing = { r, c, td, old: val };
 }
 
+// Loose typecasting: when every other non-blank cell in the column is currency (or every one is a
+// percentage), a bare number typed into the column takes that type — "43" in a currency column
+// becomes "$43.00". Mixed columns, and anything that isn't a bare number, are left exactly as typed.
+const CUR_RE = /^-?\$-?(?:0|[1-9]\d*)(?:\.\d+)?$/;
+const PCT_RE = /^-?(?:0|[1-9]\d*)(?:\.\d+)?%$/;
+const BARE_NUM_RE = /^-?(?:0|[1-9]\d*)(?:,\d{3})*(?:\.\d+)?$|^-?(?:0|[1-9]\d*)(?:\.\d+)?$/;
+function columnType(c, exceptRow) {
+  let type = null;
+  for (let r = 1; r < S.rows.length; r++) {
+    if (r === exceptRow) continue;
+    const v = S.rows[r][c];
+    if (!v) continue;
+    const t = v.trim().replace(/,/g, '');
+    if (!t) continue;
+    const ty = CUR_RE.test(t) ? 'currency' : PCT_RE.test(t) ? 'percent' : 'other';
+    if (ty === 'other') return null;
+    if (type === null) type = ty; else if (type !== ty) return null;
+  }
+  return type;
+}
+function coerceToColumnType(val, r, c) {
+  const t = (val || '').trim();
+  if (!t || !BARE_NUM_RE.test(t)) return val;
+  const type = columnType(c, r);
+  if (!type) return val;
+  const raw = t.replace(/,/g, '');
+  const neg = raw[0] === '-';
+  const abs = neg ? raw.slice(1) : raw;
+  if (type === 'percent') return raw + '%';
+  const dec = abs.includes('.') ? abs.length - abs.indexOf('.') - 1 : 2;
+  return (neg ? '-$' : '$') + (+abs).toFixed(Math.max(2, dec));
+}
+
 function commitEdit() {
   if (!editing) return;
   const { r, c, td, old } = editing; editing = null;
   const inp = td.querySelector('input');
-  const val = inp ? inp.value : old;
+  let val = inp ? inp.value : old;
+  if (val !== old) val = coerceToColumnType(val, r, c);
   if (val !== old) snapshot();
   S.rows[r][c] = val;
   td.style.overflow = ''; td.style.position = '';

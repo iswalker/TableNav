@@ -3935,7 +3935,10 @@ function sortSelection(dir) {
   let i = 0;
   for (let c = rg.c1; c <= rg.c2; c++)
     for (const r of rows) S.rows[r][c] = cells[i++].v;
-  S.dirty = true; setTitle(); refreshRows();
+  S.dirty = true; setTitle();
+  // Values moved between columns, so re-fit the widths (like any other edit) and redraw.
+  S.widths = calcColWidths(S.rows);
+  buildGrid();
 }
 
 function clearSelCells() {

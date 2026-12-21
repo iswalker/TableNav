@@ -23,5 +23,16 @@ try {
   await t.ev("S.filters={}; refreshRows()"); await sel(1,0,3,0);
   await t.key('z', { ctrl: true });
   check('undo', await col(0), '["1","2","4","8",""]');
+  // widths re-fit after values move between columns
+  const t2 = await start({ csv: 'a,b\n1,a very long value indeed here\n2,3\n' });
+  try {
+    const w = () => t2.ev('JSON.stringify(S.widths.slice())');
+    const before = JSON.parse(await w());
+    await t2.ev('setCellSel(1,0,2,1); S.active={r:1,c:0}; sortSelection("desc")'); // long text sorts first, into column a
+    const after = JSON.parse(await w());
+    check('column a widened for the long value', after[0] > before[0], true);
+    check('column b narrowed', after[1] < before[1], true);
+    check('width of every column fits its content', await t2.ev(`[...document.querySelectorAll('#tb td.dc')].every(td=>{const cv=td.querySelector('.cv'); return !cv || cv.scrollWidth<=cv.clientWidth+1;})`), true);
+  } finally { await t2.stop(); }
 } finally { await t.stop(); }
 process.exit(fails ? 1 : 0);

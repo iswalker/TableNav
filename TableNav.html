@@ -1246,6 +1246,12 @@ window.addEventListener('DOMContentLoaded', async () => {
       headerContextMenu(e, c);
     } else if (S.rowSel.has(r)) {
       rowContextMenu(e, r);
+    } else {
+      // Native right-click menu (Sort / Refresh / Inspect): first select the cell under the cursor
+      // unless it is already inside the current selection, like a spreadsheet.
+      const sel = S.cellSel;
+      const inside = sel && r >= sel.r1 && r <= sel.r2 && c >= sel.c1 && c <= sel.c2;
+      if (!inside) setCellSel(r, c, r, c);
     }
   });
 
@@ -3889,6 +3895,47 @@ function selToTSV(rg) {
   return selVisibleRows(rg).map(function(r) {
     return Array.from({ length: rg.c2 - rg.c1 + 1 }, function(_, i) { return fmtCell(S.rows[r][rg.c1 + i] || '') || ''; }).join('\t');
   }).join('\n');
+}
+
+// ── Sort the selected cells (right-click menu: Sort Ascending / Descending) ───
+// All selected (visible) cells are sorted together as one set, then written back column by column:
+// down the first column, then down the second, and so on (not across the rows).
+function canSortSelection() {
+  const rg = S.cellSel;
+  if (!rg || (rg.r1 === rg.r2 && rg.c1 === rg.c2)) return false;
+  return selVisibleRows(rg).length * (rg.c2 - rg.c1 + 1) > 1;
+}
+
+// Sort key: numbers < dates < text < blanks (blanks always last, as in column sort).
+function cellSortKey(v) {
+  const t = (v || '').trim();
+  if (t === '') return { k: 3 };
+  if (isNumeric(t)) return { k: 0, n: parseFloat(t.replace(/[$,%]/g, '')) };
+  const d = parseDateToMs(t);
+  if (d !== null) return { k: 1, n: d };
+  return { k: 2, s: t };
+}
+
+function sortSelection(dir) {
+  const rg = S.cellSel;
+  if (!rg || !canSortSelection()) return;
+  const rows = selVisibleRows(rg);
+  const cells = [];   // [value, key] in column-major order
+  for (let c = rg.c1; c <= rg.c2; c++)
+    for (const r of rows) { const v = S.rows[r][c] || ''; cells.push({ v: v, key: cellSortKey(v), i: cells.length }); }
+  const sign = dir === 'desc' ? -1 : 1;
+  cells.sort(function(a, b) {
+    const ka = a.key, kb = b.key;
+    if (ka.k === 3 || kb.k === 3) return ka.k === kb.k ? a.i - b.i : (ka.k === 3 ? 1 : -1); // blanks last either way
+    if (ka.k !== kb.k) return sign * (ka.k - kb.k);
+    const cmp = ka.k === 2 ? ka.s.localeCompare(kb.s, undefined, { numeric: true, sensitivity: 'base' }) : ka.n - kb.n;
+    return cmp ? sign * cmp : a.i - b.i;
+  });
+  snapshot();
+  let i = 0;
+  for (let c = rg.c1; c <= rg.c2; c++)
+    for (const r of rows) S.rows[r][c] = cells[i++].v;
+  S.dirty = true; setTitle(); refreshRows();
 }
 
 function clearSelCells() {

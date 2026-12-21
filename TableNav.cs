@@ -858,21 +858,7 @@ class TabXForm : Form {
         Load += async (s, e) => {
             try {
                 await webView.EnsureCoreWebView2Async(null);
-                // The browser's right-click "Refresh" would reload the page, and a page unload quits
-                // the whole app. Make it behave like Ctrl-R (the in-app Restart) instead.
-                webView.CoreWebView2.ContextMenuRequested += (cs, ca) => {
-                    var items = ca.MenuItems;
-                    for (int i = 0; i < items.Count; i++) {
-                        if (items[i].Name == "reload") {
-                            var refresh = webView.CoreWebView2.Environment.CreateContextMenuItem(
-                                "Refresh", null, CoreWebView2ContextMenuItemKind.Command);
-                            refresh.CustomItemSelected += (rs, ra) => ExecuteScript("restartApp()");
-                            items.RemoveAt(i);
-                            items.Insert(i, refresh);
-                            break;
-                        }
-                    }
-                };
+                webView.CoreWebView2.ContextMenuRequested += OnContextMenuRequested;
                 webView.CoreWebView2.Navigate(url);
             } catch (Exception ex) {
                 MessageBox.Show(
@@ -881,6 +867,66 @@ class TabXForm : Form {
             }
             if (!IsBackground) WindowState = FormWindowState.Maximized;
         };
+    }
+
+    // Right-click menu: only Sort Ascending / Sort Descending (when a multi-cell range is selected),
+    // Refresh and Inspect. Refresh is the browser's "reload" item swapped for a call to the in-app
+    // Restart — a real page reload quits the whole app. In editable fields (cell editor, search
+    // boxes) the usual edit commands stay too.
+    static readonly HashSet<string> EditItems = new HashSet<string>(
+        new string[] { "cut", "copy", "paste", "pasteAndMatchStyle", "selectAll", "undo", "redo" });
+
+    async void OnContextMenuRequested(object sender, CoreWebView2ContextMenuRequestedEventArgs ca) {
+        var deferral = ca.GetDeferral();
+        try {
+            bool canSort = false;
+            try {
+                string r = await webView.CoreWebView2.ExecuteScriptAsync(
+                    "typeof canSortSelection==='function'&&canSortSelection()");
+                canSort = r == "true";
+            } catch (Exception) { }
+
+            var env = webView.CoreWebView2.Environment;
+            var items = ca.MenuItems;
+            bool editable = ca.ContextMenuTarget.IsEditable;
+            for (int i = items.Count - 1; i >= 0; i--) {
+                var it = items[i];
+                string name = it.Name ?? "";
+                if (name == "reload") {
+                    var refresh = env.CreateContextMenuItem("Refresh", null, CoreWebView2ContextMenuItemKind.Command);
+                    refresh.CustomItemSelected += (rs, ra) => ExecuteScript("restartApp()");
+                    items.RemoveAt(i);
+                    items.Insert(i, refresh);
+                } else if (it.Kind == CoreWebView2ContextMenuItemKind.Separator) {
+                    // tidied below
+                } else if (name.IndexOf("inspect", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                           (it.Label ?? "").StartsWith("Inspect", StringComparison.OrdinalIgnoreCase)) {
+                    // keep Inspect
+                } else if (editable && EditItems.Contains(name)) {
+                    // keep editing commands inside text fields
+                } else {
+                    items.RemoveAt(i);
+                }
+            }
+            // Drop leading / trailing / doubled separators left behind by the removals.
+            for (int i = items.Count - 1; i >= 0; i--) {
+                if (items[i].Kind != CoreWebView2ContextMenuItemKind.Separator) continue;
+                if (i == 0 || i == items.Count - 1 ||
+                    items[i - 1].Kind == CoreWebView2ContextMenuItemKind.Separator)
+                    items.RemoveAt(i);
+            }
+            if (canSort && !editable) {
+                var asc = env.CreateContextMenuItem("Sort Ascending", null, CoreWebView2ContextMenuItemKind.Command);
+                asc.CustomItemSelected += (rs, ra) => ExecuteScript("sortSelection('asc')");
+                var desc = env.CreateContextMenuItem("Sort Descending", null, CoreWebView2ContextMenuItemKind.Command);
+                desc.CustomItemSelected += (rs, ra) => ExecuteScript("sortSelection('desc')");
+                items.Insert(0, asc);
+                items.Insert(1, desc);
+                if (items.Count > 2) items.Insert(2, env.CreateContextMenuItem("", null, CoreWebView2ContextMenuItemKind.Separator));
+            }
+        } finally {
+            deferral.Complete();
+        }
     }
 
     public void ExecuteScript(string script) {

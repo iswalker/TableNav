@@ -2153,8 +2153,10 @@ function pinIfFiltered(r) { // call after changing a value in row r
 }
 function reapplyFilters() {
   pinned.clear();
-  clearCellSel();
   refreshRows();
+  // Keep the selection unless the active cell just disappeared with its row.
+  if (S.active && !visMap.has(S.active.r)) clearCellSel();
+  else if (S.cellSel && !selVisibleRows(S.cellSel).length) clearCellSel();
 }
 function syncReapplyBtn() {
   const b = document.getElementById('brf');
@@ -4484,7 +4486,7 @@ async function saveFile(as) {
       });
       if (res.ok) {
         const j = await res.json();
-        if (j.ok) { S.dirty = false; S.baseHash = undefined; setTitle(); flashSaved(); return; }
+        if (j.ok) { S.dirty = false; S.baseHash = undefined; setTitle(); flashSaved(); if (staleCount) reapplyFilters(); return; }
         restoreSaveBtn();
         alert('Save failed: ' + (j.error || 'unknown error'));
         return;
@@ -4507,7 +4509,7 @@ async function saveFile(as) {
     });
     if (res.ok) {
       const j = await res.json();
-      if (j.ok) { S.path = j.path; S.dirty = false; S.baseHash = undefined; setTitle(); flashSaved(); return; }
+      if (j.ok) { S.path = j.path; S.dirty = false; S.baseHash = undefined; setTitle(); flashSaved(); if (staleCount) reapplyFilters(); return; }
       if (j.cancelled) { restoreSaveBtn(); return; }
       restoreSaveBtn();
       alert('Save failed: ' + (j.error || 'unknown error'));

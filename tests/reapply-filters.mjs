@@ -39,5 +39,12 @@ try {
   // paste
   await t.ev("setCellSel(5,0,5,0); S.active={r:5,c:0}"); await t.paste('q');
   check('paste that violates filter pins row', await st(), '{"vis":[5],"dis":false,"pri":true}');
+  // Save triggers Reapply
+  await t.ev("clearAllFilters(); S.rows[5][0]='x'; S.filters={}; S.filters[0]=new Set(['x']); refreshRows()");
+  await edit(5, 0, 'w');
+  check('pending before save', await st(), '{"vis":[5],"dis":false,"pri":true}');
+  await t.ev('saveFile(false)'); await t.wait(300);
+  check('Save applied the filters', await st(), '{"vis":[],"dis":true,"pri":false}');
+  check('file saved with the edit', Object.values(t.saved)[0].includes('w,'), true);
 } finally { await t.stop(); }
 process.exit(fails ? 1 : 0);

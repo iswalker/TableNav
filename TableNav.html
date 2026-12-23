@@ -2251,6 +2251,14 @@ function hasActiveSort() { return activeSortKeys().length > 0; }
 function remapSortOrder(fn) {
   S.sortOrder = S.sortOrder.map(function(o) { return { c: fn(o.c), dir: o.dir }; }).filter(function(o) { return o.c >= 0; });
 }
+// A cell's numeric value for sorting, or NaN if it isn't a number. Thousands separators ("1,000"), a
+// leading $ and a trailing % don't make it text; stray commas ("1,2,3") still do.
+function sortNum(v) {
+  const t = String(v).trim();
+  if (t.indexOf(',') >= 0 && !/^-?\$?-?\d{1,3}(,\d{3})+(\.\d+)?%?$/.test(t)) return NaN;
+  const u = t.replace(/[$,]/g, '').replace(/%$/, '');
+  return u === '' ? NaN : Number(u);
+}
 // Comparator over raw row indices. Blanks always sort after populated values (either direction); numbers
 // compare numerically, everything else as text with numeric-aware collation. Ties fall to the next key.
 function rowComparator(keys) {
@@ -2259,7 +2267,7 @@ function rowComparator(keys) {
       const c = keys[i].c;
       const va = S.rows[a][c] || '', vb = S.rows[b][c] || '';
       if (va === '' || vb === '') { if (va === vb) continue; return va === '' ? 1 : -1; }
-      const na = +va, nb = +vb;
+      const na = sortNum(va), nb = sortNum(vb);
       const cmp = (!isNaN(na) && !isNaN(nb)) ? na - nb : va.localeCompare(vb, undefined, { numeric: true });
       if (cmp) return keys[i].dir === 'asc' ? cmp : -cmp;
     }
@@ -2841,7 +2849,7 @@ function sortColumn(c, dir) {
     const va = ra[c] || '', vb = rb[c] || '';
     // Blanks always sort after populated values, in either direction.
     if (va === '' || vb === '') return va === vb ? 0 : (va === '' ? 1 : -1);
-    const na = +va, nb = +vb;
+    const na = sortNum(va), nb = sortNum(vb);
     const cmp = (va !== '' && vb !== '' && !isNaN(na) && !isNaN(nb))
       ? na - nb : va.localeCompare(vb, undefined, { numeric: true });
     return dir === 'asc' ? cmp : -cmp;

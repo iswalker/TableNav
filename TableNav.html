@@ -709,7 +709,7 @@ function makeTab(o) {
     dirty: false, cellSel: null, active: null, rowSel: [],
     scrollTop: 0, scrollLeft: 0,
     undoStack: [], redoStack: [], prevSelState: null,
-    pinned: new Set(), pinFilters: []
+    pinned: new Set(), pinFilters: [], baseHash: undefined
   }, o || {});
 }
 
@@ -734,7 +734,7 @@ function saveTabState() {
   t.undoStack = undoStack;
   t.redoStack = redoStack;
   t.prevSelState = prevSelState;
-  t.pinned = pinned; t.pinFilters = pinFilters;
+  t.pinned = pinned; t.pinFilters = pinFilters; t.baseHash = S.baseHash;
 }
 
 function restoreTabState(idx) {
@@ -756,6 +756,7 @@ function restoreTabState(idx) {
   redoStack    = t.redoStack || [];
   prevSelState = t.prevSelState;
   pinned = t.pinned || new Set(); pinFilters = t.pinFilters || [];
+  S.baseHash = t.baseHash;
   loadingSession++;  // cancel any in-progress background parse for previous tab
   buildGrid();
   setTitle();
@@ -1655,6 +1656,42 @@ function toCSV(rows) {
   ).join('\r\n');
 }
 
+// ── "Is there really anything to save?" ───────────────────────────────────────
+// S.dirty is set by every edit, but editing a cell and then changing it back (or undoing) leaves the
+// content identical to the last saved version. A content hash taken at the clean state lets us notice
+// that and switch the Save button off again. Files too large to hash cheaply keep the plain flag.
+let bgParsing = false;      // true while a big file is still being parsed in the background
+let cleanCheckTimer = null;
+function contentHash() {
+  const rows = S.rows;
+  let cells = 0;
+  for (let r = 0; r < rows.length; r++) cells += rows[r].length;
+  if (cells > 4000000) return null;
+  let h1 = 0xdeadbeef, h2 = 0x41c6ce57;
+  const mix = function(ch) { h1 = Math.imul(h1 ^ ch, 2654435761); h2 = Math.imul(h2 ^ ch, 1597334677); };
+  for (let r = 0; r < rows.length; r++) {
+    const row = rows[r];
+    mix(0x2 + row.length * 4);              // row boundary + width
+    for (let c = 0; c < row.length; c++) {
+      const v = row[c];
+      if (v) for (let i = 0; i < v.length; i++) mix(v.charCodeAt(i) + 16);
+      mix(1);                                 // cell boundary
+    }
+  }
+  h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
+  h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
+  return 4294967296 * (2097151 & h2) + (h1 >>> 0) + ':' + rows.length;
+}
+function scheduleCleanCheck() {
+  if (S.baseHash === undefined || S.baseHash === null) return;
+  clearTimeout(cleanCheckTimer);
+  cleanCheckTimer = setTimeout(function() {
+    cleanCheckTimer = null;
+    if (!S.dirty || S.baseHash === undefined || S.baseHash === null || bgParsing) return;
+    if (contentHash() === S.baseHash) { S.dirty = false; setTitle(); }
+  }, 300);
+}
+
 // ── Undo / Redo ───────────────────────────────────────────────────────────────
 function takeSnapshot() {
   return { rows: S.rows.map(function(r) { return r.slice(); }), widths: S.widths.slice(), view: viewState() };
@@ -1680,6 +1717,9 @@ function viewState() {
 // paste, edit can be undone one at a time. Depth is capped by file size to bound memory
 // (up to 50 steps; fewer for very large files, never fewer than 2).
 function snapshot() {
+  // First change since the file was loaded / saved: remember what the clean content looks like so
+  // "unsaved changes" can be cleared again if the edits are later reverted (see scheduleCleanCheck).
+  if (!S.dirty && S.baseHash === undefined && !bgParsing) S.baseHash = contentHash();
   undoStack.push(takeSnapshot());
   const cells = S.rows.length * (S.rows[0] ? S.rows[0].length : 1);
   const maxDepth = Math.max(2, Math.min(50, Math.floor(1e7 / Math.max(1, cells))));
@@ -1941,6 +1981,7 @@ function load(text, filePath) {
 }
 
 function initGrid(rows, filePath) {
+  bgParsing = false;
   if (inspectOpen) { inspectOpen = false; Insp.expanded = new Set(); document.getElementById('inspect-panel').classList.add('h'); document.getElementById('binsp').classList.remove('pri'); document.getElementById('gt').style.display = ''; }
   const nc = rows[0].length;
   S.rows = rows;
@@ -1948,7 +1989,7 @@ function initGrid(rows, filePath) {
   S.widths = calcColWidths(rows); // always sample first 201 rows — fast for any file size
   S.filters = {}; S.dateFilters = {}; S.numFilters = {}; S.searchFilters = {}; S.sort = null; S.rowSel = new Set();
   applyRememberedView();
-  S.cellSel = null; S.active = null; S.dirty = false;
+  S.cellSel = null; S.active = null; S.dirty = false; S.baseHash = undefined;
   prevSelState = null; undoStack = []; redoStack = [];
   pinned = new Set(); pinFilters = [];
   largeTextCols = new Set();
@@ -1977,10 +2018,11 @@ function initGrid(rows, filePath) {
 
 function parseBackground(lines, startLine, delim, nc, session) {
   const CHUNK = 8000;
+  bgParsing = true;
   let cursor = startLine;
   const totalData = lines.length - 1; // header is line 0
   function tick() {
-    if (loadingSession !== session) return; // newer load started; abort
+    if (loadingSession !== session) return; // newer load started; abort (the newer load owns bgParsing)
     const end = Math.min(cursor + CHUNK, lines.length);
     for (let i = cursor; i < end; i++) {
       const row = lines[i].split(delim);
@@ -1996,6 +2038,7 @@ function parseBackground(lines, startLine, delim, nc, session) {
         'Loading… ' + (cursor - 1) + ' / ' + totalData + ' rows';
       setTimeout(tick, 0);
     } else {
+      bgParsing = false;
       if (S.sort || hasActiveFilter()) buildGrid(); else updateStatus();
       refitColumns(); // rows past the first ~2000 arrived after the initial width calc
       setTimeout(function() { computeLargeTextCols(session); }, 0);
@@ -2016,6 +2059,7 @@ function setTitle() {
   const name = S.path ? S.path.replace(/.*[/\\]/, '') : 'Untitled';
   document.title = (S.dirty ? '● ' : '') + name + ' — TableNav';
   syncSaveBtn();
+  if (S.dirty) scheduleCleanCheck();
   if (tabs[activeTabIdx]) {
     tabs[activeTabIdx].dirty = S.dirty;
     tabs[activeTabIdx].path  = S.path;
@@ -4440,7 +4484,7 @@ async function saveFile(as) {
       });
       if (res.ok) {
         const j = await res.json();
-        if (j.ok) { S.dirty = false; setTitle(); flashSaved(); return; }
+        if (j.ok) { S.dirty = false; S.baseHash = undefined; setTitle(); flashSaved(); return; }
         restoreSaveBtn();
         alert('Save failed: ' + (j.error || 'unknown error'));
         return;
@@ -4463,7 +4507,7 @@ async function saveFile(as) {
     });
     if (res.ok) {
       const j = await res.json();
-      if (j.ok) { S.path = j.path; S.dirty = false; setTitle(); flashSaved(); return; }
+      if (j.ok) { S.path = j.path; S.dirty = false; S.baseHash = undefined; setTitle(); flashSaved(); return; }
       if (j.cancelled) { restoreSaveBtn(); return; }
       restoreSaveBtn();
       alert('Save failed: ' + (j.error || 'unknown error'));

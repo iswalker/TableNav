@@ -586,6 +586,20 @@ body.is-dragging, body.is-dragging * { cursor: grabbing !important; }
 }
 .ip-empty { color: #aaa; font-size: 12px; padding: 8px 4px; text-align: center; }
 #binsp.pri { background: var(--accent); color: #fff; border-color: var(--accent); }
+/* ── Set Sort Order view ── */
+th.xh { cursor: default; }
+th.xz { background: #e6f0fb; border: 1px dashed #7fa9dc; }
+th.xz .hn { color: #2a5f9e; font-weight: 600; cursor: default; }
+th.xs { background: #e4e4e4; }
+td.dc.xz { background: #f1f6fd; cursor: default; }
+td.dc.xs { background: #e4e4e4; cursor: default; }
+.sd { flex-shrink: 0; margin-top: 1px; background: #fff; border: 1px solid #d0d0d0; border-radius: 2px;
+      padding: 1px 2px; font-size: 9px; color: #888; cursor: pointer; line-height: 1; }
+.sd:hover { background: #dde8f4; color: var(--accent); border-color: var(--accent); }
+#so-toast { position: fixed; left: 50%; bottom: 28px; transform: translateX(-50%); background: #333; color: #fff;
+            font-size: 12px; padding: 6px 12px; border-radius: 5px; z-index: 10000; opacity: 0;
+            transition: opacity .15s; pointer-events: none; }
+#so-toast.on { opacity: .92; }
 </style>
 <style id="colsel-style"></style>
 <style id="selhl-style"></style>
@@ -597,8 +611,11 @@ body.is-dragging, body.is-dragging * { cursor: grabbing !important; }
   <button class="btn" id="bsa" onclick="saveFile(true)" disabled>Save As&hellip;</button>
   <div class="sep"></div>
   <button class="btn" id="bcf" onclick="clearAllFilters()" disabled>&#10005; Clear Filters</button>
-  <button class="btn" id="brf" onclick="reapplyFilters()" disabled title="Edited rows that no longer match the filters are being kept on screen so you can finish editing them. Click to hide them now.">&#8635; Reapply Filters</button>
+  <button class="btn" id="brf" onclick="reapplyFilters()" disabled title="Edited rows that no longer match the filters, or no longer sit in the sort order, are being kept where they are so you can finish editing them. Click to move them into place now.">&#8635; Reapply Filters</button>
+  <button class="btn" id="bso" onclick="toggleSortView()" disabled title="Choose which columns the file is sorted by, and in which order. Click again to go back to the normal view.">&#8645; Set Sort Order</button>
+  <div class="sep"></div>
   <button class="btn" id="binsp" onclick="toggleInspect()" disabled>&#9635; Inspect</button>
+  <div class="sep"></div>
   <button class="btn" id="bvc" onclick="toggleValueColors()" disabled>Toggle Colors Off</button>
   <span id="fp" style="display:none">No file loaded</span>
   <div id="tabbar"></div>
@@ -693,7 +710,8 @@ const S = {
   filters: {},     // { colIdx: Set<string> }
   dateFilters: {}, // { colIdx: {days:N} }
   numFilters:  {}, // { colIdx: {gt:N} }
-  sort: null,      // { c, dir } | null
+  sort: null,      // { c, dir } | null   (ad-hoc, from the header)
+  sortOrder: [],   // [{ c, dir }]          (the file's default multi-level sort, set in the Set Sort Order view)
   rowSel: new Set(), // row indices selected via row-number click
   cellSel: null,  // { r1,c1,r2,c2 } rectangle selection | null
   active: null,   // { r, c } anchor cell | null
@@ -705,7 +723,7 @@ let activeTabIdx = 0;
 
 function makeTab(o) {
   return Object.assign({
-    rows: null, path: null, name: null, widths: [], filters: {}, dateFilters: {}, numFilters: {}, sort: null,
+    rows: null, path: null, name: null, widths: [], filters: {}, dateFilters: {}, numFilters: {}, sort: null, sortOrder: [],
     dirty: false, cellSel: null, active: null, rowSel: [],
     scrollTop: 0, scrollLeft: 0,
     undoStack: [], redoStack: [], prevSelState: null,
@@ -714,6 +732,7 @@ function makeTab(o) {
 }
 
 function saveTabState() {
+  if (sortViewOpen) exitSortView();
   const t = tabs[activeTabIdx];
   if (!t) return;
   t.rows = S.rows;
@@ -724,6 +743,7 @@ function saveTabState() {
   t.numFilters = S.numFilters;
   t.searchFilters = S.searchFilters;
   t.sort = S.sort ? { c: S.sort.c, dir: S.sort.dir } : null;
+  t.sortOrder = S.sortOrder.map(function(o) { return { c: o.c, dir: o.dir }; });
   t.dirty = S.dirty;
   t.cellSel = S.cellSel ? Object.assign({}, S.cellSel) : null;
   t.active = S.active ? Object.assign({}, S.active) : null;
@@ -738,6 +758,7 @@ function saveTabState() {
 }
 
 function restoreTabState(idx) {
+  if (sortViewOpen) exitSortView();
   const t = tabs[idx];
   if (!t) return;
   S.rows    = t.rows || [['Column 1', 'Column 2'], ['', '']];
@@ -748,6 +769,7 @@ function restoreTabState(idx) {
   S.numFilters = t.numFilters || {};
   S.searchFilters = t.searchFilters || {};
   S.sort    = t.sort ? Object.assign({}, t.sort) : null;
+  S.sortOrder = (t.sortOrder || []).map(function(o) { return { c: o.c, dir: o.dir }; });
   S.dirty   = t.dirty;
   S.cellSel = null;
   S.active  = null;
@@ -848,6 +870,7 @@ async function openTab(path) {
 function closeTab(idx) {
   const t = tabs[idx];
   if (!t) return;
+  if (sortViewOpen) exitSortView();
   tabs.splice(idx, 1);
   if (tabs.length === 0) {
     activeTabIdx = 0;
@@ -1051,6 +1074,7 @@ async function prepareForRebuild() {
 }
 
 async function doRestart() {
+  if (sortViewOpen) exitSortView();
   const paths = sessionPaths();
   await flushViewSave(); // make sure the filters/sort of every tab are on disk before we go
   fetch('/api/restart', {
@@ -1061,6 +1085,7 @@ async function doRestart() {
 }
 
 function showLanding() {
+  if (sortViewOpen) exitSortView();
   if (inspectOpen) toggleInspect();
   document.getElementById('empty').classList.remove('h');
   document.getElementById('gt').style.display = 'none';
@@ -1366,7 +1391,7 @@ window.addEventListener('DOMContentLoaded', async () => {
   document.getElementById('gh').addEventListener('mousedown', function(e) {
     if (e.button !== 0) return;
     const th = e.target.closest('th[data-c]');
-    if (!th || e.target.closest('.rz') || e.target.closest('.fb')) return;
+    if (!th || e.target.closest('.rz') || e.target.closest('.fb') || e.target.closest('.sd') || th.classList.contains('xh')) return;
     e.preventDefault();
     const c = +th.dataset.c;
     if (e.shiftKey && colSelAnchor !== null) {
@@ -1386,6 +1411,12 @@ window.addEventListener('DOMContentLoaded', async () => {
     if (colSel && c >= colSel.c1 && c <= colSel.c2) {
       // Pressed on an already-selected column: keep the selection; dragging moves the selected columns.
       hdrMode = 'move';
+    } else if (sortViewOpen) {
+      // Set Sort Order view: pressing a column selects it and dragging moves it straight away.
+      hdrMode = 'move';
+      colSelAnchor = c;
+      setColSel(c, c);
+      updateSelStats();
     } else {
       // Otherwise select it, and dragging across headers extends the selection.
       hdrMode = 'select';
@@ -1445,7 +1476,7 @@ window.addEventListener('DOMContentLoaded', async () => {
   });
   document.addEventListener('mouseup', function() {
     if (hdrDragStart !== null) {
-      if (hdrMode === 'move' && hdrIsDragging && hdrDropGap !== null && colSel) moveColumns(colSel.c1, colSel.c2, hdrDropGap);
+      if (hdrMode === 'move' && hdrIsDragging && hdrDropGap !== null && colSel) (sortViewOpen ? soMoveColumns : moveColumns)(colSel.c1, colSel.c2, hdrDropGap);
       else if (hdrMode === 'move') {
         // Plain click on an already-selected column: narrow the selection to it.
         colSelAnchor = hdrDragStart;
@@ -1543,7 +1574,8 @@ window.addEventListener('DOMContentLoaded', async () => {
     // Excel-style fill: a selection larger than the clipboard block repeats the block until the
     // selection is full (the last repeat may be partial). A smaller selection pastes the whole block.
     const outH = hdr ? pr : (selH > pr ? selH : pr);
-    const outW = selW > pc ? selW : pc;
+    let outW = selW > pc ? selW : pc;
+    if (sortViewOpen) outW = Math.min(outW, S.rows[0].length - startC);   // no new columns in this view
     const endC = startC + outW - 1;
 
     snapshot(); // before any mutation
@@ -1683,11 +1715,11 @@ function contentHash() {
   return 4294967296 * (2097151 & h2) + (h1 >>> 0) + ':' + rows.length;
 }
 function scheduleCleanCheck() {
-  if (S.baseHash === undefined || S.baseHash === null) return;
+  if (sortViewOpen || S.baseHash === undefined || S.baseHash === null) return;
   clearTimeout(cleanCheckTimer);
   cleanCheckTimer = setTimeout(function() {
     cleanCheckTimer = null;
-    if (!S.dirty || S.baseHash === undefined || S.baseHash === null || bgParsing) return;
+    if (!S.dirty || S.baseHash === undefined || S.baseHash === null || bgParsing || sortViewOpen) return;
     if (contentHash() === S.baseHash) { S.dirty = false; setTitle(); }
   }, 300);
 }
@@ -1709,7 +1741,8 @@ function viewState() {
     dateFilters: cp(S.dateFilters, function(v) { return Object.assign({}, v); }),
     numFilters: cp(S.numFilters, function(v) { return Object.assign({}, v); }),
     searchFilters: Object.assign({}, S.searchFilters),
-    sort: S.sort ? Object.assign({}, S.sort) : null
+    sort: S.sort ? Object.assign({}, S.sort) : null,
+    sortOrder: S.sortOrder.map(function(o) { return { c: o.c, dir: o.dir }; })
   };
 }
 
@@ -1725,6 +1758,7 @@ function snapshot() {
   const maxDepth = Math.max(2, Math.min(50, Math.floor(1e7 / Math.max(1, cells))));
   while (undoStack.length > maxDepth) undoStack.shift();
   redoStack = [];
+  if (sortViewOpen) sortHold = true;   // edits don't re-shuffle the rows until Reapply
 }
 
 function applySnapshot(snap) {
@@ -1734,7 +1768,7 @@ function applySnapshot(snap) {
   S.rows = snap.rows; S.widths = snap.widths;
   if (!sameCols) {
     const v = snap.view;
-    S.filters = v.filters; S.dateFilters = v.dateFilters; S.numFilters = v.numFilters; S.searchFilters = v.searchFilters; S.sort = v.sort;
+    S.filters = v.filters; S.dateFilters = v.dateFilters; S.numFilters = v.numFilters; S.searchFilters = v.searchFilters; S.sort = v.sort; S.sortOrder = v.sortOrder || [];
   }
   S.cellSel = null; S.active = null; S.rowSel.clear();
   S.dirty = true; setTitle(); buildGrid();
@@ -1981,13 +2015,14 @@ function load(text, filePath) {
 }
 
 function initGrid(rows, filePath) {
+  if (sortViewOpen) exitSortView();
   bgParsing = false;
   if (inspectOpen) { inspectOpen = false; Insp.expanded = new Set(); document.getElementById('inspect-panel').classList.add('h'); document.getElementById('binsp').classList.remove('pri'); document.getElementById('gt').style.display = ''; }
   const nc = rows[0].length;
   S.rows = rows;
   S.path = (filePath && typeof filePath === 'string') ? filePath : null;
   S.widths = calcColWidths(rows); // always sample first 201 rows — fast for any file size
-  S.filters = {}; S.dateFilters = {}; S.numFilters = {}; S.searchFilters = {}; S.sort = null; S.rowSel = new Set();
+  S.filters = {}; S.dateFilters = {}; S.numFilters = {}; S.searchFilters = {}; S.sort = null; S.sortOrder = []; S.rowSel = new Set();
   applyRememberedView();
   S.cellSel = null; S.active = null; S.dirty = false; S.baseHash = undefined;
   prevSelState = null; undoStack = []; redoStack = [];
@@ -2030,7 +2065,7 @@ function parseBackground(lines, startLine, delim, nc, session) {
       if (row.length > nc) row.length = nc;
       const r = S.rows.length;
       S.rows.push(row);
-      if (!S.sort && !hasActiveFilter()) { vis.push(r); visMap.set(r, vis.length - 1); }
+      if (!hasActiveSort() && !hasActiveFilter()) { vis.push(r); visMap.set(r, vis.length - 1); }
     }
     cursor = end;
     if (cursor < lines.length) {
@@ -2039,7 +2074,7 @@ function parseBackground(lines, startLine, delim, nc, session) {
       setTimeout(tick, 0);
     } else {
       bgParsing = false;
-      if (S.sort || hasActiveFilter()) buildGrid(); else updateStatus();
+      if (hasActiveSort() || hasActiveFilter()) buildGrid(); else updateStatus();
       refitColumns(); // rows past the first ~2000 arrived after the initial width calc
       setTimeout(function() { computeLargeTextCols(session); }, 0);
     }
@@ -2068,7 +2103,7 @@ function setTitle() {
 }
 
 function setEnabled(on) {
-  ['bsa','bcf','binsp','bvc'].forEach(id => document.getElementById(id).disabled = !on);
+  ['bsa','bcf','bso','binsp','bvc'].forEach(id => document.getElementById(id).disabled = !on);
   if (!on) { staleCount = 0; syncReapplyBtn(); }
   syncSaveBtn();
   if (on) syncFilterBtns();
@@ -2096,8 +2131,8 @@ async function loadViewStates() {
   try { const r = await fetch('/api/viewstate'); if (r.ok) viewStates = await r.json() || {}; } catch (e) { viewStates = {}; }
 }
 function captureView() {
-  if (!hasActiveFilter() && !S.sort) return null;
-  const o = { headers: S.rows[0].slice(), filters: {}, dateFilters: {}, numFilters: {}, searchFilters: {}, sort: S.sort ? { c: S.sort.c, dir: S.sort.dir } : null, t: Date.now() };
+  if (!hasActiveFilter() && !S.sort && !S.sortOrder.length) return null;
+  const o = { headers: S.rows[0].slice(), filters: {}, dateFilters: {}, numFilters: {}, searchFilters: {}, sort: S.sort ? { c: S.sort.c, dir: S.sort.dir } : null, sortOrder: S.sortOrder.map(function(o) { return { c: o.c, dir: o.dir }; }), t: Date.now() };
   for (const ci of Object.keys(S.filters)) if (S.filters[ci] && S.filters[ci].size) o.filters[ci] = [...S.filters[ci]];
   for (const ci of Object.keys(S.dateFilters)) if (S.dateFilters[ci] && S.dateFilters[ci].days) o.dateFilters[ci] = Object.assign({}, S.dateFilters[ci]);
   for (const ci of Object.keys(S.numFilters)) if (S.numFilters[ci] && S.numFilters[ci].gt !== undefined) o.numFilters[ci] = Object.assign({}, S.numFilters[ci]);
@@ -2112,6 +2147,8 @@ function applyRememberedView() {   // called by initGrid once S.rows / S.path ar
   S.numFilters = Object.assign({}, v.numFilters || {});
   S.searchFilters = Object.assign({}, v.searchFilters || {});
   S.sort = v.sort ? { c: v.sort.c, dir: v.sort.dir } : null;
+  const nc0 = S.rows[0].length;
+  S.sortOrder = (v.sortOrder || []).filter(function(o) { return o && o.c >= 0 && o.c < nc0; }).map(function(o) { return { c: o.c, dir: o.dir === 'desc' ? 'desc' : 'asc' }; });
 }
 function scheduleViewSave() {
   clearTimeout(viewSaveTimer);
@@ -2140,6 +2177,12 @@ async function flushViewSave() {
 let pinned = new Set();
 let pinFilters = [];     // filter state the pins belong to
 let staleCount = 0;      // visible rows that currently violate the filters (pinned)
+let sortViewOpen = false;   // Set Sort Order view
+let SO = null;              // its working state (see enterSortView)
+let sortHold = false;       // true after an edit in that view: keep the rows where they are until Reapply
+let sortStale = false;      // true while the held rows are no longer in sort order
+let soLastRows = null;      // the row arrays in the order last shown (to hold their positions)
+const SO_ZONE_W = 150, SO_SEP_W = 26, SO_MIN_SORTED_W = 84;   // sorted columns need room for their arrow
 function filterEntries() {
   const out = [];
   for (const [k, o] of [['f', S.filters], ['d', S.dateFilters], ['n', S.numFilters], ['s', S.searchFilters]])
@@ -2153,6 +2196,7 @@ function pinIfFiltered(r) { // call after changing a value in row r
 }
 function reapplyFilters() {
   pinned.clear();
+  sortHold = false;
   refreshRows();
   // Keep the selection unless the active cell just disappeared with its row.
   if (S.active && !visMap.has(S.active.r)) clearCellSel();
@@ -2161,8 +2205,37 @@ function reapplyFilters() {
 function syncReapplyBtn() {
   const b = document.getElementById('brf');
   if (!b) return;
-  b.disabled = staleCount === 0;
-  b.classList.toggle('pri', staleCount > 0);
+  const stale = staleCount > 0 || sortStale;
+  b.disabled = !stale;
+  b.classList.toggle('pri', stale);
+}
+
+// ── Sorting (default multi-level order) ───────────────────────────────────────
+// activeSortKeys(): what the rows are ordered by right now — the Set Sort Order view's own list while
+// it's open, else the ad-hoc header sort if there is one, else the file's default order.
+function activeSortKeys() {
+  if (sortViewOpen) return SO.order.map(function(o, i) { return { c: i + 1, dir: o.dir }; });
+  if (S.sort) return [S.sort];
+  return S.sortOrder;
+}
+function hasActiveSort() { return activeSortKeys().length > 0; }
+function remapSortOrder(fn) {
+  S.sortOrder = S.sortOrder.map(function(o) { return { c: fn(o.c), dir: o.dir }; }).filter(function(o) { return o.c >= 0; });
+}
+// Comparator over raw row indices. Blanks always sort after populated values (either direction); numbers
+// compare numerically, everything else as text with numeric-aware collation. Ties fall to the next key.
+function rowComparator(keys) {
+  return function(a, b) {
+    for (let i = 0; i < keys.length; i++) {
+      const c = keys[i].c;
+      const va = S.rows[a][c] || '', vb = S.rows[b][c] || '';
+      if (va === '' || vb === '') { if (va === vb) continue; return va === '' ? 1 : -1; }
+      const na = +va, nb = +vb;
+      const cmp = (!isNaN(na) && !isNaN(nb)) ? na - nb : va.localeCompare(vb, undefined, { numeric: true });
+      if (cmp) return keys[i].dir === 'asc' ? cmp : -cmp;
+    }
+    return 0;
+  };
 }
 
 function computeVis() {
@@ -2170,8 +2243,9 @@ function computeVis() {
   const fe = filterEntries();
   if (fe.length !== pinFilters.length || fe.some(function(x, i) { return x !== pinFilters[i]; })) { pinned.clear(); pinFilters = fe; }
   // Remember the view (filters + sort) for this file whenever it changes.
-  const ve = fe.concat(['sort', S.sort ? S.sort.c + S.sort.dir : '']);
-  if (ve.length !== lastViewEntries.length || ve.some(function(x, i) { return x !== lastViewEntries[i]; })) {
+  // (not while the Set Sort Order view is open: it shows the data unfiltered, which isn't the file's view)
+  const ve = fe.concat(['sort', S.sort ? S.sort.c + S.sort.dir : '', 'order', S.sortOrder.map(function(o) { return o.c + o.dir; }).join(',')]);
+  if (!sortViewOpen && (ve.length !== lastViewEntries.length || ve.some(function(x, i) { return x !== lastViewEntries[i]; }))) {
     lastViewEntries = ve;
     if (rememberCurrentView()) scheduleViewSave();
   }
@@ -2180,19 +2254,25 @@ function computeVis() {
     if (passesFilters(r)) { vis.push(r); if (pinned.size) pinned.delete(S.rows[r]); }
     else if (pinned.size && pinned.has(S.rows[r])) { vis.push(r); staleCount++; }
   }
-  syncReapplyBtn();
-  if (S.sort) {
-    const { c, dir } = S.sort;
-    vis.sort((a, b) => {
-      const va = S.rows[a][c] || '', vb = S.rows[b][c] || '';
-      // Blanks always sort after populated values, in either direction.
-      if (va === '' || vb === '') return va === vb ? 0 : (va === '' ? 1 : -1);
-      const na = +va, nb = +vb;
-      const cmp = (va !== '' && vb !== '' && !isNaN(na) && !isNaN(nb))
-        ? na - nb : va.localeCompare(vb, undefined, { numeric: true });
-      return dir === 'asc' ? cmp : -cmp;
-    });
+  const keys = activeSortKeys();
+  sortStale = false;
+  if (keys.length) {
+    const cmp = rowComparator(keys);
+    if (sortViewOpen && sortHold && soLastRows) {
+      // Keep the rows where they were (edits don't re-shuffle); new rows go last. Then see whether the
+      // order is still correct, which is what lights up Reapply.
+      const pos = new Map();
+      for (let i = 0; i < soLastRows.length; i++) pos.set(soLastRows[i], i);
+      const big = soLastRows.length;
+      const key = function(r) { const p = pos.get(S.rows[r]); return p === undefined ? big + r : p; };
+      vis.sort(function(a, b) { return key(a) - key(b); });
+      for (let i = 1; i < vis.length; i++) if (cmp(vis[i - 1], vis[i]) > 0) { sortStale = true; break; }
+    } else {
+      vis.sort(cmp);
+    }
   }
+  if (sortViewOpen) soLastRows = vis.map(function(r) { return S.rows[r]; });
+  syncReapplyBtn();
   visMap = new Map();
   for (let i = 0; i < vis.length; i++) visMap.set(vis[i], i);
 }
@@ -2249,6 +2329,16 @@ function buildGrid() {
   computeVis();
   const nc = S.rows[0].length;
   const hdrs = S.rows[0];
+  const svK = sortViewOpen ? SO.order.length : -1;      // number of columns in the sorted section
+  if (sortViewOpen) {
+    S.widths[0] = SO_ZONE_W; S.widths[svK + 1] = SO_SEP_W;
+    for (let c = 1; c <= svK; c++) if (S.widths[c] < SO_MIN_SORTED_W) {   // widened for now; restored on exit
+      const oc = SO.L[c];
+      if (!(oc in SO.bump)) SO.bump[oc] = S.widths[c];
+      S.widths[c] = SO_MIN_SORTED_W;
+    }
+  }
+  const skeys = sortViewOpen ? [] : activeSortKeys();
 
   // Colgroup: row-num col + data cols + phantom col
   let cgH = '<col style="width:' + 42 + 'px;min-width:42px">';
@@ -2261,11 +2351,24 @@ function buildGrid() {
   // Single header row (no letter row)
   let thH = '<tr><th class="cx"></th>';
   for (let c = 0; c < nc; c++) {
-    const sa = S.sort && S.sort.c === c;
+    if (sortViewOpen) {
+      if (c === 0 || c === svK + 1) {   // drop zone / blank separator: display-only columns
+        thH += '<th data-c="' + c + '" class="xh ' + (c === 0 ? 'xz' : 'xs') + '"><div class="hi"><span class="hn">' + (c === 0 ? 'Drag Columns Here' : '') + '</span></div></th>';
+        continue;
+      }
+      const inSorted = c <= svK;
+      thH += '<th data-c="' + c + '"><div class="hi">'
+           + '<span class="hn" ondblclick="editHeader(event,' + c + ')">' + renderCell(hdrs[c]) + '</span>'
+           + (inSorted ? '<button class="sd" onclick="soToggleDir(event,' + (c - 1) + ')" title="' + (SO.order[c - 1].dir === 'asc' ? 'Ascending (click for descending)' : 'Descending (click for ascending)') + '">' + (SO.order[c - 1].dir === 'asc' ? '&#9650;' : '&#9660;') + '</button>' : '')
+           + '</div><div class="rz" onmousedown="startRz(event,' + c + ')"></div></th>';
+      continue;
+    }
+    const ki = skeys.findIndex(function(o) { return o.c === c; });
+    const mark = ki < 0 ? '' : (skeys[ki].dir === 'asc' ? ' ▲' : ' ▼') + (skeys.length > 1 ? (ki + 1) : '');
     thH += '<th data-c="' + c + '"' + (largeTextCols.has(c) ? ' class="large-text-hdr"' : '') + ' oncontextmenu="headerContextMenu(event,' + c + ')"'
          + ' onmouseenter="scheduleFilterOpen(this,' + c + ')" onmouseleave="scheduleFilterClose()">'
          + '<div class="hi">'
-         + '<span class="hn" ondblclick="editHeader(event,' + c + ')">' + renderCell(hdrs[c]) + (sa ? (S.sort.dir === 'asc' ? ' ▲' : ' ▼') : '') + '</span>'
+         + '<span class="hn" ondblclick="editHeader(event,' + c + ')">' + renderCell(hdrs[c]) + mark + '</span>'
          + '<button class="fb' + ((S.filters[c] && S.filters[c].size) || (S.dateFilters[c] && S.dateFilters[c].days) || (S.numFilters[c] && S.numFilters[c].gt !== undefined) ? ' on' : '') + '" onclick="openFilter(event,' + c + ')" title="Filter">&#9660;</button>'
          + '</div>'
          + '<div class="rz" onmousedown="startRz(event,' + c + ')"></div>'
@@ -2287,6 +2390,7 @@ function buildOneRow(vi) {
   const nc = S.rows[0].length;
   const sel = S.cellSel;
   const isRs = S.rowSel.has(r);
+  const svSep = sortViewOpen ? SO.order.length + 1 : -1;
   let h = '<tr data-r="' + r + '"' + (isRs ? ' class="rs"' : '') + '>';
   h += '<td class="rn" data-r="' + r + '" onmousedown="rnDragDown(event,' + r + ')" oncontextmenu="rowContextMenu(event,' + r + ')">' + r + '</td>';
   for (let c = 0; c < nc; c++) {
@@ -2296,7 +2400,7 @@ function buildOneRow(vi) {
     const isNum = isNumeric(cv);
     const isDate = !isNum && parseDateToMs(cv) !== null;
     const vcls = cv === 'Yes' ? ' cv-yes' : cv === 'No' ? ' cv-no' : cv === 'TBD' ? ' cv-tbd' : '';
-    h += '<td class="dc' + (isSel ? ' sel' : '') + (isAc ? ' ac' : '') + (isNum ? ' nr' : '') + (isDate ? ' dt' : '') + vcls + '"'
+    h += '<td class="dc' + (isSel ? ' sel' : '') + (isAc ? ' ac' : '') + (isNum ? ' nr' : '') + (isDate ? ' dt' : '') + vcls + (sortViewOpen ? (c === 0 ? ' xz' : c === svSep ? ' xs' : '') : '') + '"'
        + ' data-r="' + r + '" data-c="' + c + '"'
        + ' onclick="clickCell(event,' + r + ',' + c + ')"'
        + ' ondblclick="editCell(' + r + ',' + c + ')">'
@@ -3448,6 +3552,7 @@ function clickCell(e, r, c) {
 }
 
 function editCell(r, c) {
+  if (soIsExtra(c)) return;
   if (editing) commitEdit();
   if (popup) closePopup();
   const td = document.querySelector('td[data-r="' + r + '"][data-c="' + c + '"]');
@@ -3553,7 +3658,7 @@ function shiftMove(dr, dc) {
   if (vi === undefined) return;
   let newCr = cr, newCc = cc;
 
-  if (dc > 0 && cc + dc >= nc) {
+  if (dc > 0 && cc + dc >= nc && !sortViewOpen) {
     // Shift+Right past last column — add untitled column, extend selection
     snapshot();
     const anchorR = S.active.r, anchorC = S.active.c;
@@ -3612,7 +3717,7 @@ function moveActive(dr, dc) {
   const nc = S.rows[0].length;
 
   // Tab past last column — auto-add an untitled column
-  if (dc > 0 && S.active.c + dc >= nc) {
+  if (dc > 0 && S.active.c + dc >= nc && !sortViewOpen) {
     snapshot();
     const newC = nc, newR = S.active.r;
     S.cellSel = null; S.active = null;
@@ -3749,6 +3854,7 @@ function addDataRow() {
 }
 
 function addColumn() {
+  if (soBlocked()) return;
   snapshot();
   const colName = 'Column ' + (S.rows[0].length + 1);
   S.rows[0].push(colName);
@@ -3763,6 +3869,7 @@ function addColumn() {
 
 function editHeader(e, c) {
   e.stopPropagation();
+  if (soIsExtra(c)) return;
   clearColSel();
   S.cellSel = null; S.active = null; S.rowSel.clear();
   updateSelDOM();
@@ -3770,6 +3877,7 @@ function editHeader(e, c) {
 }
 
 function startHeaderEdit(c, th) {
+  if (soIsExtra(c)) return;
   const old = S.rows[0][c];
   const thH = th.offsetHeight;
   th.innerHTML = '<textarea rows="1" style="position:absolute;top:0;left:0;right:0;'
@@ -3842,6 +3950,7 @@ function startHeaderEdit(c, th) {
 function headerContextMenu(e, c) {
   e.preventDefault();
   e.stopPropagation();
+  if (sortViewOpen) return;
   if (popup) closePopup();
   // If right-clicking outside the current selection, reset to just this column
   if (!colSel || c < colSel.c1 || c > colSel.c2) { setColSel(c, c); updateSelStats(); }
@@ -3893,6 +4002,7 @@ function rowContextMenu(e, r) {
 }
 
 function deleteColumns() {
+  if (soBlocked()) return;
   closePopup();
   if (!colSel) return;
   const c1 = colSel.c1, c2 = colSel.c2, count = c2 - c1 + 1;
@@ -3911,6 +4021,7 @@ function deleteColumns() {
     if (S.sort.c >= c1 && S.sort.c <= c2) S.sort = null;
     else if (S.sort.c > c2) S.sort.c -= count;
   }
+  remapSortOrder(function(x) { return x >= c1 && x <= c2 ? -1 : x > c2 ? x - count : x; });
   clearColSel();
   S.cellSel = null; S.active = null; S.rowSel.clear();
   S.dirty = true; setTitle();
@@ -3918,6 +4029,7 @@ function deleteColumns() {
 }
 
 function insertColumn() {
+  if (soBlocked()) return;
   closePopup();
   if (!colSel) return;
   const c = colSel.c1; // insert LEFT of the leftmost selected column
@@ -3932,6 +4044,7 @@ function insertColumn() {
   const shift = function(o) { const out = {}; for (const ci of Object.keys(o)) { const x = +ci; out[x < c ? x : x + n] = o[ci]; } return out; };
   S.filters = shift(S.filters); S.dateFilters = shift(S.dateFilters); S.numFilters = shift(S.numFilters); S.searchFilters = shift(S.searchFilters);
   if (S.sort && S.sort.c >= c) S.sort.c += n;
+  remapSortOrder(function(x) { return x >= c ? x + n : x; });
   clearColSel();
   S.rowSel.clear(); S.cellSel = null; S.active = null;
   S.dirty = true; setTitle();
@@ -3970,6 +4083,7 @@ function hideDragLines() {
 }
 
 function moveColumns(c1, c2, toGap) {
+  if (soBlocked()) return;
   // Move the contiguous block c1..c2 so it lands before gap toGap (0..nc).
   const n = c2 - c1 + 1;
   if (toGap >= c1 && toGap <= c2 + 1) return; // no-op: dropping onto itself
@@ -3990,6 +4104,7 @@ function moveColumns(c1, c2, toGap) {
   const remap = function(o) { const out = {}; for (const ci of Object.keys(o)) out[remapC(+ci)] = o[ci]; return out; };
   S.filters = remap(S.filters); S.dateFilters = remap(S.dateFilters); S.numFilters = remap(S.numFilters); S.searchFilters = remap(S.searchFilters);
   if (S.sort) S.sort.c = remapC(S.sort.c);
+  remapSortOrder(remapC);
   clearColSel();
   S.cellSel = null; S.active = null; S.rowSel.clear();
   S.dirty = true; setTitle();
@@ -4456,6 +4571,7 @@ function trimEmptyRowsAndCols() {
     S.dateFilters = remapF(S.dateFilters);
     S.numFilters  = remapF(S.numFilters);
     if (S.sort) { if (newIdx[S.sort.c] === -1) S.sort = null; else S.sort.c = newIdx[S.sort.c]; }
+    remapSortOrder(function(x) { return newIdx[x]; });
   }
 
   if (changed) {
@@ -4469,6 +4585,7 @@ function trimEmptyRowsAndCols() {
 async function saveFile(as) {
   if (!S.rows.length) return;
   if (editing) commitEdit();
+  if (sortViewOpen) exitSortView();   // commits the sort order and puts the columns back before writing
   trimEmptyRowsAndCols();
 
   const btn = document.getElementById('bsv');
@@ -4540,7 +4657,7 @@ function flashSaved() {
 // ── Status bar ────────────────────────────────────────────────────────────────
 function syncRowColCounts() {
   const total = Math.max(0, S.rows.length - 1), shown = vis.length;
-  const nc = S.rows.length ? S.rows[0].length : 0;
+  const nc = S.rows.length ? S.rows[0].length - (sortViewOpen ? 2 : 0) : 0;
   const fmt = n => n.toLocaleString('en-US');
 
   let selRows = null, selCols = null;
@@ -4707,6 +4824,168 @@ function fmtCell(v) {
   return fmtDate(v);
 }
 
+// ── Set Sort Order view ───────────────────────────────────────────────────────
+// An alternate view of the whole (unfiltered) table, laid out as
+//     [ Drag Columns Here ][ sorted columns, in priority order ][ blank ][ every other column ]
+// Dragging a column header into the first section adds it to the sort (its position there is its
+// priority); dragging it out removes it; the ▲/▼ button on a sorted column flips its direction.
+// It is built on a permuted COPY of the rows (the real rows aren't touched until the view is left, and
+// a Save from inside it first leaves it), so selection, editing, copy/paste and row operations all keep
+// working unchanged in the displayed column order. Closing it stores the order as S.sortOrder.
+function soIsExtra(c) { return sortViewOpen && (c === 0 || c === SO.order.length + 1); }
+function soBlocked() {
+  if (!sortViewOpen) return false;
+  soNotice('Columns can\u2019t be added, removed or moved while setting the sort order');
+  return true;
+}
+let soToastTimer = null;
+function soNotice(msg) {
+  let el = document.getElementById('so-toast');
+  if (!el) { el = document.createElement('div'); el.id = 'so-toast'; document.body.appendChild(el); }
+  el.textContent = msg; el.classList.add('on');
+  clearTimeout(soToastTimer);
+  soToastTimer = setTimeout(function() { el.classList.remove('on'); }, 2400);
+}
+// Display layout: orig column index per display column; -1 = drop zone, -2 = separator.
+function soLayout(order, nc) {
+  const used = new Set(order.map(function(o) { return o.c; }));
+  const L = [-1];
+  order.forEach(function(o) { L.push(o.c); });
+  L.push(-2);
+  for (let c = 0; c < nc; c++) if (!used.has(c)) L.push(c);
+  return L;
+}
+function toggleSortView() { if (sortViewOpen) exitSortView(); else enterSortView(); }
+
+function enterSortView() {
+  if (sortViewOpen || !S.rows.length || !S.rows[0]) return;
+  if (bgParsing) { soNotice('Still loading the file \u2014 try again in a moment'); return; }
+  if (editing) commitEdit();
+  closePopup();
+  if (inspectOpen) toggleInspect();
+  if (!S.dirty && S.baseHash === undefined) S.baseHash = contentHash();   // before the layout changes
+  const nc = S.rows[0].length;
+  const order = S.sortOrder.filter(function(o) { return o.c < nc; }).map(function(o) { return { c: o.c, dir: o.dir }; });
+  SO = {
+    nc: nc, order: order, L: soLayout(order, nc), pair: new Map(), bump: {},
+    rows: S.rows, widths: S.widths, filters: S.filters, dateFilters: S.dateFilters, numFilters: S.numFilters,
+    searchFilters: S.searchFilters, sort: S.sort, pinned: pinned, pinFilters: pinFilters,
+    undo: undoStack, redo: redoStack, prevSel: prevSelState, large: largeTextCols, fvc: filterValCache, fcc: filterCountCache
+  };
+  const L = SO.L;
+  S.rows = SO.rows.map(function(row, i) {
+    const cp = L.map(function(x) { return x >= 0 ? (row[x] === undefined ? '' : row[x]) : (i === 0 && x === -1 ? 'Drag Columns Here' : ''); });
+    SO.pair.set(cp, row);
+    return cp;
+  });
+  S.widths = L.map(function(x) { return x >= 0 ? SO.widths[x] : x === -1 ? SO_ZONE_W : SO_SEP_W; });
+  // Unfiltered, unsorted-by-header, with a clean undo history of its own.
+  S.filters = {}; S.dateFilters = {}; S.numFilters = {}; S.searchFilters = {}; S.sort = null;
+  pinned = new Set(); pinFilters = [];
+  undoStack = []; redoStack = []; prevSelState = null;
+  largeTextCols = new Set(); filterValCache = {}; filterCountCache = {};
+  S.rowSel = new Set(); S.cellSel = null; S.active = null; clearColSel();
+  sortHold = false; sortStale = false; soLastRows = null;
+  sortViewOpen = true;
+  document.getElementById('bso').classList.add('pri');
+  buildGrid();
+}
+
+function exitSortView() {
+  if (!sortViewOpen) return;
+  if (editing) commitEdit();
+  closePopup();
+  const L = SO.L, nc = SO.nc;
+  const edited = undoStack.length > 0;           // every change in the view took a snapshot
+  // The real rows haven't been touched yet, so they are still the "before" state for undo.
+  const before = edited ? { rows: SO.rows.map(function(r) { return r.slice(); }), widths: SO.widths.slice(), view: null } : null;
+  // Write the (possibly edited) rows back, in the original column order, into the original row arrays.
+  const out = S.rows.map(function(cp) {
+    let orig = SO.pair.get(cp);
+    if (!orig) orig = new Array(nc).fill('');     // a row added while in the view
+    for (let i = 0; i < L.length; i++) if (L[i] >= 0) orig[L[i]] = cp[i] === undefined ? '' : cp[i];
+    return orig;
+  });
+  const widths = new Array(nc);
+  for (let i = 0; i < L.length; i++) if (L[i] >= 0) widths[L[i]] = S.widths[i];
+  for (const oc in SO.bump) if (widths[oc] === SO_MIN_SORTED_W) widths[oc] = SO.bump[oc];   // undo the temporary widening
+  S.rows = out; S.widths = widths;
+  S.filters = SO.filters; S.dateFilters = SO.dateFilters; S.numFilters = SO.numFilters; S.searchFilters = SO.searchFilters; S.sort = SO.sort;
+  S.sortOrder = SO.order.map(function(o) { return { c: o.c, dir: o.dir }; });
+  pinned = SO.pinned; pinFilters = SO.pinFilters;
+  undoStack = SO.undo; redoStack = SO.redo; prevSelState = SO.prevSel;
+  largeTextCols = SO.large; filterValCache = SO.fvc; filterCountCache = SO.fcc;
+  if (before) {
+    before.view = viewState();
+    undoStack.push(before); redoStack = [];
+    const cells = S.rows.length * nc, maxDepth = Math.max(2, Math.min(50, Math.floor(1e7 / Math.max(1, cells))));
+    while (undoStack.length > maxDepth) undoStack.shift();
+  }
+  sortViewOpen = false; sortHold = false; sortStale = false; soLastRows = null; SO = null;
+  S.rowSel = new Set(); S.cellSel = null; S.active = null; clearColSel();
+  document.getElementById('bso').classList.remove('pri');
+  buildGrid();
+  setTitle();
+}
+
+// Re-lay-out the working rows for a new sort list (orig column indices + directions), in place.
+function soApplyOrder(order) {
+  if (editing) commitEdit();
+  const oldL = SO.L, newL = soLayout(order, SO.nc);
+  const posOld = new Map();
+  oldL.forEach(function(x, i) { if (x >= 0) posOld.set(x, i); });
+  const n = newL.length, tmp = new Array(n);
+  for (let r = 0; r < S.rows.length; r++) {
+    const row = S.rows[r];
+    for (let i = 0; i < n; i++) {
+      const x = newL[i];
+      tmp[i] = x >= 0 ? (row[posOld.get(x)] === undefined ? '' : row[posOld.get(x)]) : (r === 0 && x === -1 ? 'Drag Columns Here' : '');
+    }
+    for (let i = 0; i < n; i++) row[i] = tmp[i];
+  }
+  const w = newL.map(function(x) { return x >= 0 ? S.widths[posOld.get(x)] : x === -1 ? SO_ZONE_W : SO_SEP_W; });
+  S.widths = w;
+  SO.order = order; SO.L = newL;
+  S.cellSel = null; S.active = null; S.rowSel.clear(); clearColSel();
+  sortHold = false;          // the order itself changed: re-shuffle right away
+  buildGrid();
+}
+
+function soToggleDir(e, i) {
+  e.stopPropagation();
+  if (editing) commitEdit();
+  const order = SO.order.map(function(o, k) { return { c: o.c, dir: k === i ? (o.dir === 'asc' ? 'desc' : 'asc') : o.dir }; });
+  const keepSel = colSel ? [colSel.c1, colSel.c2] : null;
+  soApplyOrder(order);
+  if (keepSel) { setColSel(keepSel[0], keepSel[1]); updateSelStats(); }
+}
+
+// Header drag: columns c1..c2 (display positions) dropped before display gap `gap`. Gaps up to the blank
+// separator are inside the sorted section (position = gap - 1); gaps after it take the columns out.
+function soMoveColumns(c1, c2, gap) {
+  const k = SO.order.length;
+  const moving = [];
+  for (let c = c1; c <= c2; c++) { const x = SO.L[c]; if (x >= 0) moving.push(x); }
+  if (!moving.length) return;
+  const mset = new Set(moving);
+  const dirOf = new Map(SO.order.map(function(o) { return [o.c, o.dir]; }));
+  let list = SO.order.slice();
+  if (gap <= k + 1) {
+    let ti = Math.max(0, gap - 1);
+    for (let i = 0; i < Math.min(ti, list.length); i++) if (mset.has(list[i].c)) ti--;   // items removed ahead of the drop point
+    list = list.filter(function(o) { return !mset.has(o.c); });
+    list.splice.apply(list, [ti, 0].concat(moving.map(function(x) { return { c: x, dir: dirOf.get(x) || 'asc' }; })));
+  } else {
+    list = list.filter(function(o) { return !mset.has(o.c); });
+  }
+  const same = list.length === SO.order.length && list.every(function(o, i) { return o.c === SO.order[i].c; });
+  if (same) return;
+  soApplyOrder(list);
+  // Keep the moved columns selected, wherever they ended up.
+  const pos = moving.map(function(x) { return SO.L.indexOf(x); }).sort(function(a, b) { return a - b; });
+  setColSel(pos[0], pos[pos.length - 1]); colSelAnchor = pos[0]; updateSelStats();
+}
+
 // ── Inspect Panel ─────────────────────────────────────────────────────────────
 function colPreview(col) {
   const rows = S.rows;
@@ -4733,6 +5012,7 @@ function toggleValueColors() {
 }
 
 function toggleInspect() {
+  if (!inspectOpen && sortViewOpen) exitSortView();
   inspectOpen = !inspectOpen;
   const panel = document.getElementById('inspect-panel');
   const btn = document.getElementById('binsp');

@@ -32,7 +32,8 @@ const BROWSERS = [
 const VK = { Enter: 13, Tab: 9, Escape: 27, Delete: 46, Backspace: 8, ArrowLeft: 37, ArrowUp: 38, ArrowRight: 39, ArrowDown: 40 };
 const wait = ms => new Promise(r => setTimeout(r, ms));
 
-export async function start({ csv = null, filePath = 'C:\\test\\sample.csv', files = {}, viewstate = {} } = {}) {
+export async function start({ csv = null, filePath = 'C:\\test\\sample.csv', files = {}, viewstate = {}, fileIds = {} } = {}) {
+  const cfg = { csv, filePath, fileIds };      // mutable from tests (t.cfg): lets a test "move" the file between reloads
   const saved = {};                       // path -> last body POSTed to /api/save
   const vs = { data: viewstate };         // /api/viewstate store (the exe keeps this in %LOCALAPPDATA%)
   const server = http.createServer(async (req, res) => {
@@ -42,12 +43,13 @@ export async function start({ csv = null, filePath = 'C:\\test\\sample.csv', fil
     if (u.pathname === '/' || u.pathname === '/TableNav.html') return send(200, 'text/html; charset=utf-8', fs.readFileSync(HTML));
     if (u.pathname === '/api/load') {
       const p = u.searchParams.get('path');
-      const text = p ? files[p] : csv;
+      const text = p ? (files[p] ?? (p === cfg.filePath ? cfg.csv : null)) : cfg.csv;
       if (text == null) return send(204, 'text/plain', '');
-      return send(200, 'text/plain; charset=utf-8', text, { 'X-File-Path': p || filePath });
+      return send(200, 'text/plain; charset=utf-8', text, { 'X-File-Path': p || cfg.filePath });
     }
     if (u.pathname === '/api/save') { saved[u.searchParams.get('path')] = body; return send(200, 'application/json', '{"ok":true}'); }
     if (u.pathname === '/api/viewstate') { if (req.method === 'POST') { vs.data = JSON.parse(body || '{}'); return send(200, 'application/json', '{"ok":true}'); } return send(200, 'application/json', JSON.stringify(vs.data)); }
+    if (u.pathname === '/api/fileid') return send(200, 'application/json', JSON.stringify({ id: cfg.fileIds[u.searchParams.get('path')] ?? null }));
     if (u.pathname === '/api/session') return send(200, 'application/json', '[]');
     if (u.pathname === '/api/heartbeat' || u.pathname === '/api/shutdown') return send(200, 'text/plain', 'ok');
     send(404, 'text/plain', 'not stubbed');   // /api/pick, /api/saveas, ... : the page falls back as with an old exe
@@ -82,7 +84,7 @@ export async function start({ csv = null, filePath = 'C:\\test\\sample.csv', fil
     return r.result.value;
   };
   const t = {
-    appPort, saved, vs, ev, wait, send,
+    appPort, saved, vs, cfg, ev, wait, send,
     // Simulate an app restart: reload the page (the stub server stays up, like the relaunched exe).
     async reload() { await send('Page.reload', {}); await wait(300); await t.ready(); },
     // Wait until the page has finished its startup load.

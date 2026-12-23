@@ -712,6 +712,7 @@ const S = {
   numFilters:  {}, // { colIdx: {gt:N} }
   sort: null,      // { c, dir } | null   (ad-hoc, from the header)
   sortOrder: [],   // [{ c, dir }]          (the file's default multi-level sort, set in the Set Sort Order view)
+  fileId: null,    // NTFS identity of the open file (survives rename/move) — see resolveFileId
   rowSel: new Set(), // row indices selected via row-number click
   cellSel: null,  // { r1,c1,r2,c2 } rectangle selection | null
   active: null,   // { r, c } anchor cell | null
@@ -723,7 +724,7 @@ let activeTabIdx = 0;
 
 function makeTab(o) {
   return Object.assign({
-    rows: null, path: null, name: null, widths: [], filters: {}, dateFilters: {}, numFilters: {}, sort: null, sortOrder: [],
+    rows: null, path: null, name: null, widths: [], filters: {}, dateFilters: {}, numFilters: {}, sort: null, sortOrder: [], fileId: null,
     dirty: false, cellSel: null, active: null, rowSel: [],
     scrollTop: 0, scrollLeft: 0,
     undoStack: [], redoStack: [], prevSelState: null,
@@ -744,6 +745,7 @@ function saveTabState() {
   t.searchFilters = S.searchFilters;
   t.sort = S.sort ? { c: S.sort.c, dir: S.sort.dir } : null;
   t.sortOrder = S.sortOrder.map(function(o) { return { c: o.c, dir: o.dir }; });
+  t.fileId = S.fileId;
   t.dirty = S.dirty;
   t.cellSel = S.cellSel ? Object.assign({}, S.cellSel) : null;
   t.active = S.active ? Object.assign({}, S.active) : null;
@@ -770,6 +772,7 @@ function restoreTabState(idx) {
   S.searchFilters = t.searchFilters || {};
   S.sort    = t.sort ? Object.assign({}, t.sort) : null;
   S.sortOrder = (t.sortOrder || []).map(function(o) { return { c: o.c, dir: o.dir }; });
+  S.fileId  = t.fileId || null;
   S.dirty   = t.dirty;
   S.cellSel = null;
   S.active  = null;
@@ -2022,7 +2025,7 @@ function initGrid(rows, filePath) {
   S.rows = rows;
   S.path = (filePath && typeof filePath === 'string') ? filePath : null;
   S.widths = calcColWidths(rows); // always sample first 201 rows — fast for any file size
-  S.filters = {}; S.dateFilters = {}; S.numFilters = {}; S.searchFilters = {}; S.sort = null; S.sortOrder = []; S.rowSel = new Set();
+  S.filters = {}; S.dateFilters = {}; S.numFilters = {}; S.searchFilters = {}; S.sort = null; S.sortOrder = []; S.fileId = null; S.rowSel = new Set();
   applyRememberedView();
   S.cellSel = null; S.active = null; S.dirty = false; S.baseHash = undefined;
   prevSelState = null; undoStack = []; redoStack = [];
@@ -2049,6 +2052,7 @@ function initGrid(rows, filePath) {
     tabs[activeTabIdx].dirty  = false;
   }
   renderTabBar();
+  resolveFileId();
 }
 
 function parseBackground(lines, startLine, delim, nc, session) {
@@ -2132,7 +2136,7 @@ async function loadViewStates() {
 }
 function captureView() {
   if (!hasActiveFilter() && !S.sort && !S.sortOrder.length) return null;
-  const o = { headers: S.rows[0].slice(), filters: {}, dateFilters: {}, numFilters: {}, searchFilters: {}, sort: S.sort ? { c: S.sort.c, dir: S.sort.dir } : null, sortOrder: S.sortOrder.map(function(o) { return { c: o.c, dir: o.dir }; }), t: Date.now() };
+  const o = { headers: S.rows[0].slice(), filters: {}, dateFilters: {}, numFilters: {}, searchFilters: {}, sort: S.sort ? { c: S.sort.c, dir: S.sort.dir } : null, sortOrder: S.sortOrder.map(function(o) { return { c: o.c, dir: o.dir }; }), id: S.fileId || undefined, path: S.path, t: Date.now() };
   for (const ci of Object.keys(S.filters)) if (S.filters[ci] && S.filters[ci].size) o.filters[ci] = [...S.filters[ci]];
   for (const ci of Object.keys(S.dateFilters)) if (S.dateFilters[ci] && S.dateFilters[ci].days) o.dateFilters[ci] = Object.assign({}, S.dateFilters[ci]);
   for (const ci of Object.keys(S.numFilters)) if (S.numFilters[ci] && S.numFilters[ci].gt !== undefined) o.numFilters[ci] = Object.assign({}, S.numFilters[ci]);
@@ -2140,8 +2144,10 @@ function captureView() {
   return o;
 }
 function applyRememberedView() {   // called by initGrid once S.rows / S.path are set
-  const v = viewStates[viewKey(S.path)];
-  if (!v || !S.rows[0] || JSON.stringify(v.headers) !== JSON.stringify(S.rows[0])) return;
+  applyViewEntry(viewStates[viewKey(S.path)]);
+}
+function applyViewEntry(v) {       // true if the remembered view was applied (only when the header row is unchanged)
+  if (!v || !S.rows[0] || JSON.stringify(v.headers) !== JSON.stringify(S.rows[0])) return false;
   for (const ci of Object.keys(v.filters || {})) S.filters[ci] = new Set(v.filters[ci]);
   S.dateFilters = Object.assign({}, v.dateFilters || {});
   S.numFilters = Object.assign({}, v.numFilters || {});
@@ -2149,6 +2155,29 @@ function applyRememberedView() {   // called by initGrid once S.rows / S.path ar
   S.sort = v.sort ? { c: v.sort.c, dir: v.sort.dir } : null;
   const nc0 = S.rows[0].length;
   S.sortOrder = (v.sortOrder || []).filter(function(o) { return o && o.c >= 0 && o.c < nc0; }).map(function(o) { return { c: o.c, dir: o.dir === 'desc' ? 'desc' : 'asc' }; });
+  return true;
+}
+
+// A path changes when the file is renamed or moved, but its NTFS file ID doesn't (same drive). So each
+// remembered view also records the file's ID: if there is no view stored for this path, look for one with
+// this file's ID and, if found, carry it over to the new path. A view found by path just has its ID
+// refreshed (e.g. after another program replaced the file). No ID (non-NTFS, copy on another drive, an
+// older exe) just means matching by path, as before.
+async function resolveFileId() {
+  const path = S.path, k = viewKey(path);
+  if (!k) return;
+  let id = null;
+  try { const r = await fetch('/api/fileid?path=' + encodeURIComponent(path)); if (r.ok) { const j = await r.json(); id = j && j.id || null; } } catch (e) {}
+  if (!id || S.path !== path) return;          // no ID, or the user already switched to another file
+  S.fileId = id;
+  if (tabs[activeTabIdx]) tabs[activeTabIdx].fileId = id;
+  const here = viewStates[k];
+  if (here) { if (here.id !== id) { here.id = id; scheduleViewSave(); } return; }
+  if (sortViewOpen || hasActiveFilter() || S.sort || S.sortOrder.length) return;   // already set up by hand
+  const oldKey = Object.keys(viewStates).find(function(x) { return viewStates[x] && viewStates[x].id === id; });
+  if (!oldKey || !applyViewEntry(viewStates[oldKey])) return;
+  delete viewStates[oldKey];
+  buildGrid();                                  // computeVis re-stores the view under the new path and saves it
 }
 function scheduleViewSave() {
   clearTimeout(viewSaveTimer);
@@ -4626,7 +4655,7 @@ async function saveFile(as) {
     });
     if (res.ok) {
       const j = await res.json();
-      if (j.ok) { S.path = j.path; S.dirty = false; S.baseHash = undefined; setTitle(); flashSaved(); if (staleCount) reapplyFilters(); return; }
+      if (j.ok) { S.path = j.path; S.fileId = null; S.dirty = false; S.baseHash = undefined; setTitle(); flashSaved(); if (staleCount) reapplyFilters(); resolveFileId(); return; }
       if (j.cancelled) { restoreSaveBtn(); return; }
       restoreSaveBtn();
       alert('Save failed: ' + (j.error || 'unknown error'));

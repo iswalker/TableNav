@@ -230,6 +230,8 @@ class TabXApp : ApplicationContext {
             HandleRestart(ctx);
         } else if ((method == "GET" || method == "POST") && path == "/api/viewstate") {
             HandleViewState(ctx, method == "POST");
+        } else if (method == "GET" && path == "/api/fileid") {
+            HandleFileId(ctx);
         } else if (method == "POST" && path == "/api/pick") {
             HandlePick(ctx);
         } else if (method == "POST" && path == "/api/rebuild-prepare") {
@@ -473,6 +475,55 @@ class TabXApp : ApplicationContext {
             if (!write) Send(ctx, 200, "application/json; charset=utf-8", "{}");
             else Send(ctx, 500, "application/json; charset=utf-8", "{\"ok\":false}");
         }
+    }
+
+    // The file's NTFS identity (volume serial + file ID). Unlike the path it survives a rename or a move
+    // within the same drive, so the page keys each file's remembered view by it (path as the fallback).
+    // Copies, other drives, "save by replacing the file" editors, and non-NTFS volumes get a different
+    // ID (or none), in which case the page just falls back to matching by path.
+    [StructLayout(LayoutKind.Sequential)]
+    struct ByHandleFileInfo {
+        public uint FileAttributes;
+        public System.Runtime.InteropServices.ComTypes.FILETIME CreationTime, LastAccessTime, LastWriteTime;
+        public uint VolumeSerialNumber, FileSizeHigh, FileSizeLow, NumberOfLinks, FileIndexHigh, FileIndexLow;
+    }
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    static extern IntPtr CreateFileW(string name, uint access, uint share, IntPtr security, uint disposition, uint flags, IntPtr template);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    static extern bool GetFileInformationByHandleEx(IntPtr handle, int infoClass, IntPtr buffer, uint size);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    static extern bool GetFileInformationByHandle(IntPtr handle, out ByHandleFileInfo info);
+    [DllImport("kernel32.dll")]
+    static extern bool CloseHandle(IntPtr handle);
+
+    // Returns e.g. "0000f5c3a1b2c3d4-0000...0042", or null when the file has no usable ID.
+    static string GetFileId(string path) {
+        IntPtr h = CreateFileW(path, 0, 7 /* share read|write|delete */, IntPtr.Zero, 3 /* OPEN_EXISTING */, 0x02000000 /* BACKUP_SEMANTICS */, IntPtr.Zero);
+        if (h == IntPtr.Zero || h == new IntPtr(-1)) return null;
+        try {
+            IntPtr buf = Marshal.AllocHGlobal(24);
+            try {
+                if (GetFileInformationByHandleEx(h, 18 /* FileIdInfo */, buf, 24)) {
+                    var sb = new StringBuilder();
+                    sb.Append(((ulong)Marshal.ReadInt64(buf, 0)).ToString("x16")).Append('-');
+                    for (int i = 0; i < 16; i++) sb.Append(Marshal.ReadByte(buf, 8 + i).ToString("x2"));
+                    return sb.ToString();
+                }
+            } finally { Marshal.FreeHGlobal(buf); }
+            ByHandleFileInfo info;
+            if (GetFileInformationByHandle(h, out info))   // older Windows: 64-bit index only
+                return info.VolumeSerialNumber.ToString("x16") + "-" + info.FileIndexHigh.ToString("x8") + info.FileIndexLow.ToString("x8");
+            return null;
+        } finally { CloseHandle(h); }
+    }
+
+    void HandleFileId(HttpListenerContext ctx) {
+        string id = null;
+        try {
+            string p = ctx.Request.QueryString["path"];
+            if (!string.IsNullOrEmpty(p) && File.Exists(p)) id = GetFileId(p);
+        } catch (Exception) {}
+        Send(ctx, 200, "application/json; charset=utf-8", id == null ? "{\"id\":null}" : "{\"id\":\"" + id + "\"}");
     }
 
     void HandleSession(HttpListenerContext ctx) {

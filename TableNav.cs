@@ -228,6 +228,8 @@ class TabXApp : ApplicationContext {
             HandleSession(ctx);
         } else if (method == "POST" && path == "/api/restart") {
             HandleRestart(ctx);
+        } else if ((method == "GET" || method == "POST") && path == "/api/viewstate") {
+            HandleViewState(ctx, method == "POST");
         } else if (method == "POST" && path == "/api/pick") {
             HandlePick(ctx);
         } else if (method == "POST" && path == "/api/rebuild-prepare") {
@@ -435,6 +437,42 @@ class TabXApp : ApplicationContext {
 
     void SaveLastPath(string path) {
         try { File.WriteAllText(Path.Combine(exeDir, "TableNav.lastpath"), path, new UTF8Encoding(false)); } catch {}
+    }
+
+    // Per-file view memory (filters + sort), kept in the app's own cache folder rather than beside
+    // the CSV: %LOCALAPPDATA%\TableNav\viewstate.json. The page reads it at startup and writes the
+    // whole (small) map back whenever a view changes.
+    static readonly object viewLock = new object();
+    static string ViewStateFile() {
+        string dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "TableNav");
+        Directory.CreateDirectory(dir);
+        return Path.Combine(dir, "viewstate.json");
+    }
+
+    void HandleViewState(HttpListenerContext ctx, bool write) {
+        try {
+            lock (viewLock) {
+                string file = ViewStateFile();
+                if (write) {
+                    string body = ReadBody(ctx);
+                    if (body == null || body.Length > 8 * 1024 * 1024 || !body.TrimStart().StartsWith("{")) {
+                        Send(ctx, 400, "application/json; charset=utf-8", "{\"ok\":false}");
+                        return;
+                    }
+                    string tmp = file + ".tmp";
+                    File.WriteAllText(tmp, body, new UTF8Encoding(false));
+                    if (File.Exists(file)) File.Delete(file);
+                    File.Move(tmp, file);
+                    Send(ctx, 200, "application/json; charset=utf-8", "{\"ok\":true}");
+                } else {
+                    string json = File.Exists(file) ? File.ReadAllText(file, Encoding.UTF8) : "{}";
+                    Send(ctx, 200, "application/json; charset=utf-8", string.IsNullOrWhiteSpace(json) ? "{}" : json);
+                }
+            }
+        } catch (Exception) {
+            if (!write) Send(ctx, 200, "application/json; charset=utf-8", "{}");
+            else Send(ctx, 500, "application/json; charset=utf-8", "{\"ok\":false}");
+        }
     }
 
     void HandleSession(HttpListenerContext ctx) {

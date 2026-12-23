@@ -1023,6 +1023,7 @@ async function prepareForRebuild() {
   try {
     if (editing) commitEdit();
     saveTabState();
+    await flushViewSave();
     const canSaveSilently = function(p) { return p && /[/\\]/.test(p) && !/\.xlsx$/i.test(p); };
     // Check everything first so we don't save half the tabs and then abort.
     for (let i = 0; i < tabs.length; i++) {
@@ -1048,8 +1049,9 @@ async function prepareForRebuild() {
   }
 }
 
-function doRestart() {
+async function doRestart() {
   const paths = sessionPaths();
+  await flushViewSave(); // make sure the filters/sort of every tab are on disk before we go
   fetch('/api/restart', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -1145,6 +1147,7 @@ let colSel = null;     // column index highlighted via header right-click, or nu
 // ── Init ─────────────────────────────────────────────────────────────────────
 window.addEventListener('DOMContentLoaded', async () => {
   document.body.classList.add('vc'); // value colors on by default
+  await loadViewStates();
   tabs = [makeTab()];
   activeTabIdx = 0;
 
@@ -1610,6 +1613,7 @@ window.addEventListener('DOMContentLoaded', async () => {
   setInterval(function() { fetch('/api/heartbeat', { method: 'POST' }).catch(function() {}); }, 10000);
   // When the tab/window is closed, send a shutdown beacon (6s grace lets a refresh cancel it)
   window.addEventListener('pagehide', function(e) {
+    if (viewSaveTimer) navigator.sendBeacon('/api/viewstate', new Blob([JSON.stringify(viewStates)], { type: 'application/json' }));
     if (!e.persisted) navigator.sendBeacon('/api/shutdown');
   });
 });
@@ -1943,6 +1947,7 @@ function initGrid(rows, filePath) {
   S.path = (filePath && typeof filePath === 'string') ? filePath : null;
   S.widths = calcColWidths(rows); // always sample first 201 rows — fast for any file size
   S.filters = {}; S.dateFilters = {}; S.numFilters = {}; S.searchFilters = {}; S.sort = null; S.rowSel = new Set();
+  applyRememberedView();
   S.cellSel = null; S.active = null; S.dirty = false;
   prevSelState = null; undoStack = []; redoStack = [];
   pinned = new Set(); pinFilters = [];
@@ -2035,6 +2040,56 @@ function syncSaveBtn() {
 }
 
 // ── Grid ──────────────────────────────────────────────────────────────────────
+// ── Remembered view (filters + sort) per file ─────────────────────────────────
+// Kept in the app's own cache (the exe stores it under %LOCALAPPDATA%\TableNav — no sidecar file next
+// to the CSV) and re-applied whenever that file is opened again, e.g. after a Ctrl-R restart.
+// Filters are keyed by column index, so an entry is only applied if the header row is unchanged.
+let viewStates = {};            // normalised path -> { headers, filters, dateFilters, numFilters, searchFilters, sort, t }
+let viewSaveTimer = null;
+let lastViewEntries = [];
+function viewKey(p) { return p && /[\\/]/.test(p) ? p.replace(/\//g, '\\').toLowerCase() : null; }
+async function loadViewStates() {
+  try { const r = await fetch('/api/viewstate'); if (r.ok) viewStates = await r.json() || {}; } catch (e) { viewStates = {}; }
+}
+function captureView() {
+  if (!hasActiveFilter() && !S.sort) return null;
+  const o = { headers: S.rows[0].slice(), filters: {}, dateFilters: {}, numFilters: {}, searchFilters: {}, sort: S.sort ? { c: S.sort.c, dir: S.sort.dir } : null, t: Date.now() };
+  for (const ci of Object.keys(S.filters)) if (S.filters[ci] && S.filters[ci].size) o.filters[ci] = [...S.filters[ci]];
+  for (const ci of Object.keys(S.dateFilters)) if (S.dateFilters[ci] && S.dateFilters[ci].days) o.dateFilters[ci] = Object.assign({}, S.dateFilters[ci]);
+  for (const ci of Object.keys(S.numFilters)) if (S.numFilters[ci] && S.numFilters[ci].gt !== undefined) o.numFilters[ci] = Object.assign({}, S.numFilters[ci]);
+  for (const ci of Object.keys(S.searchFilters)) if (S.searchFilters[ci]) o.searchFilters[ci] = S.searchFilters[ci];
+  return o;
+}
+function applyRememberedView() {   // called by initGrid once S.rows / S.path are set
+  const v = viewStates[viewKey(S.path)];
+  if (!v || !S.rows[0] || JSON.stringify(v.headers) !== JSON.stringify(S.rows[0])) return;
+  for (const ci of Object.keys(v.filters || {})) S.filters[ci] = new Set(v.filters[ci]);
+  S.dateFilters = Object.assign({}, v.dateFilters || {});
+  S.numFilters = Object.assign({}, v.numFilters || {});
+  S.searchFilters = Object.assign({}, v.searchFilters || {});
+  S.sort = v.sort ? { c: v.sort.c, dir: v.sort.dir } : null;
+}
+function scheduleViewSave() {
+  clearTimeout(viewSaveTimer);
+  viewSaveTimer = setTimeout(flushViewSave, 400);
+}
+function rememberCurrentView() {
+  const k = viewKey(S.path);
+  if (!k || !S.rows.length) return false;
+  const v = captureView();
+  if (v) viewStates[k] = v; else if (viewStates[k]) delete viewStates[k]; else return false;
+  // keep the cache small: newest 100 files
+  const keys = Object.keys(viewStates);
+  if (keys.length > 100) keys.sort(function(a, b) { return viewStates[a].t - viewStates[b].t; }).slice(0, keys.length - 100).forEach(function(x) { delete viewStates[x]; });
+  return true;
+}
+async function flushViewSave() {
+  clearTimeout(viewSaveTimer); viewSaveTimer = null;
+  try {
+    await fetch('/api/viewstate', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(viewStates) });
+  } catch (e) {}
+}
+
 // Rows edited so that they no longer match the filters stay on screen ("pinned") until the user
 // clicks Reapply Filters, so a bulk edit isn't interrupted by rows vanishing. Pins are keyed by the
 // row array itself (they survive inserts / moves / sorts) and are dropped whenever the filters change.
@@ -2068,6 +2123,12 @@ function computeVis() {
   vis = [];
   const fe = filterEntries();
   if (fe.length !== pinFilters.length || fe.some(function(x, i) { return x !== pinFilters[i]; })) { pinned.clear(); pinFilters = fe; }
+  // Remember the view (filters + sort) for this file whenever it changes.
+  const ve = fe.concat(['sort', S.sort ? S.sort.c + S.sort.dir : '']);
+  if (ve.length !== lastViewEntries.length || ve.some(function(x, i) { return x !== lastViewEntries[i]; })) {
+    lastViewEntries = ve;
+    if (rememberCurrentView()) scheduleViewSave();
+  }
   staleCount = 0;
   for (let r = 1; r < S.rows.length; r++) {
     if (passesFilters(r)) { vis.push(r); if (pinned.size) pinned.delete(S.rows[r]); }

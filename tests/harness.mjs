@@ -32,8 +32,9 @@ const BROWSERS = [
 const VK = { Enter: 13, Tab: 9, Escape: 27, Delete: 46, Backspace: 8, ArrowLeft: 37, ArrowUp: 38, ArrowRight: 39, ArrowDown: 40 };
 const wait = ms => new Promise(r => setTimeout(r, ms));
 
-export async function start({ csv = null, filePath = 'C:\\test\\sample.csv', files = {} } = {}) {
+export async function start({ csv = null, filePath = 'C:\\test\\sample.csv', files = {}, viewstate = {} } = {}) {
   const saved = {};                       // path -> last body POSTed to /api/save
+  const vs = { data: viewstate };         // /api/viewstate store (the exe keeps this in %LOCALAPPDATA%)
   const server = http.createServer(async (req, res) => {
     const u = new URL(req.url, 'http://x');
     const body = await new Promise(r => { const c = []; req.on('data', d => c.push(d)); req.on('end', () => r(Buffer.concat(c).toString('utf8'))); });
@@ -46,6 +47,7 @@ export async function start({ csv = null, filePath = 'C:\\test\\sample.csv', fil
       return send(200, 'text/plain; charset=utf-8', text, { 'X-File-Path': p || filePath });
     }
     if (u.pathname === '/api/save') { saved[u.searchParams.get('path')] = body; return send(200, 'application/json', '{"ok":true}'); }
+    if (u.pathname === '/api/viewstate') { if (req.method === 'POST') { vs.data = JSON.parse(body || '{}'); return send(200, 'application/json', '{"ok":true}'); } return send(200, 'application/json', JSON.stringify(vs.data)); }
     if (u.pathname === '/api/session') return send(200, 'application/json', '[]');
     if (u.pathname === '/api/heartbeat' || u.pathname === '/api/shutdown') return send(200, 'text/plain', 'ok');
     send(404, 'text/plain', 'not stubbed');   // /api/pick, /api/saveas, ... : the page falls back as with an old exe
@@ -80,7 +82,9 @@ export async function start({ csv = null, filePath = 'C:\\test\\sample.csv', fil
     return r.result.value;
   };
   const t = {
-    appPort, saved, ev, wait, send,
+    appPort, saved, vs, ev, wait, send,
+    // Simulate an app restart: reload the page (the stub server stays up, like the relaunched exe).
+    async reload() { await send('Page.reload', {}); await wait(300); await t.ready(); },
     // Wait until the page has finished its startup load.
     async ready() { for (let i = 0; i < 100; i++) { if (await ev('typeof S!=="undefined" && S.rows && S.rows.length>0')) return; await wait(100); } throw new Error('page not ready'); },
     async key(k, { shift = false, ctrl = false, alt = false } = {}) {

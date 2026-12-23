@@ -597,6 +597,7 @@ body.is-dragging, body.is-dragging * { cursor: grabbing !important; }
   <button class="btn" id="bsa" onclick="saveFile(true)" disabled>Save As&hellip;</button>
   <div class="sep"></div>
   <button class="btn" id="bcf" onclick="clearAllFilters()" disabled>&#10005; Clear Filters</button>
+  <button class="btn" id="brf" onclick="reapplyFilters()" disabled title="Edited rows that no longer match the filters are being kept on screen so you can finish editing them. Click to hide them now.">&#8635; Reapply Filters</button>
   <button class="btn" id="binsp" onclick="toggleInspect()" disabled>&#9635; Inspect</button>
   <button class="btn" id="bvc" onclick="toggleValueColors()" disabled>Toggle Colors Off</button>
   <span id="fp" style="display:none">No file loaded</span>
@@ -707,7 +708,8 @@ function makeTab(o) {
     rows: null, path: null, name: null, widths: [], filters: {}, dateFilters: {}, numFilters: {}, sort: null,
     dirty: false, cellSel: null, active: null, rowSel: [],
     scrollTop: 0, scrollLeft: 0,
-    undoStack: [], redoStack: [], prevSelState: null
+    undoStack: [], redoStack: [], prevSelState: null,
+    pinned: new Set(), pinFilters: []
   }, o || {});
 }
 
@@ -732,6 +734,7 @@ function saveTabState() {
   t.undoStack = undoStack;
   t.redoStack = redoStack;
   t.prevSelState = prevSelState;
+  t.pinned = pinned; t.pinFilters = pinFilters;
 }
 
 function restoreTabState(idx) {
@@ -752,6 +755,7 @@ function restoreTabState(idx) {
   undoStack    = t.undoStack || [];
   redoStack    = t.redoStack || [];
   prevSelState = t.prevSelState;
+  pinned = t.pinned || new Set(); pinFilters = t.pinFilters || [];
   loadingSession++;  // cancel any in-progress background parse for previous tab
   buildGrid();
   setTitle();
@@ -1571,6 +1575,7 @@ window.addEventListener('DOMContentLoaded', async () => {
       }
     }
 
+    tgt.forEach(function(r) { if (r > 0) pinIfFiltered(r); });
     S.dirty = true; setTitle();
     S.cellSel = null; S.active = null;
     clearColSel();
@@ -1940,6 +1945,7 @@ function initGrid(rows, filePath) {
   S.filters = {}; S.dateFilters = {}; S.numFilters = {}; S.searchFilters = {}; S.sort = null; S.rowSel = new Set();
   S.cellSel = null; S.active = null; S.dirty = false;
   prevSelState = null; undoStack = []; redoStack = [];
+  pinned = new Set(); pinFilters = [];
   largeTextCols = new Set();
   filterValCache = {};
   filterCountCache = {};
@@ -2014,6 +2020,7 @@ function setTitle() {
 
 function setEnabled(on) {
   ['bsa','bcf','binsp','bvc'].forEach(id => document.getElementById(id).disabled = !on);
+  if (!on) { staleCount = 0; syncReapplyBtn(); }
   syncSaveBtn();
   if (on) syncFilterBtns();
   if (!on && inspectOpen) toggleInspect();
@@ -2028,10 +2035,45 @@ function syncSaveBtn() {
 }
 
 // ── Grid ──────────────────────────────────────────────────────────────────────
+// Rows edited so that they no longer match the filters stay on screen ("pinned") until the user
+// clicks Reapply Filters, so a bulk edit isn't interrupted by rows vanishing. Pins are keyed by the
+// row array itself (they survive inserts / moves / sorts) and are dropped whenever the filters change.
+let pinned = new Set();
+let pinFilters = [];     // filter state the pins belong to
+let staleCount = 0;      // visible rows that currently violate the filters (pinned)
+function filterEntries() {
+  const out = [];
+  for (const [k, o] of [['f', S.filters], ['d', S.dateFilters], ['n', S.numFilters], ['s', S.searchFilters]])
+    for (const ci of Object.keys(o)) out.push(k, ci, o[ci]);
+  return out;
+}
+function pinIfFiltered(r) { // call after changing a value in row r
+  const row = S.rows[r];
+  if (!row) return;
+  if (hasActiveFilter() && !passesFilters(r)) pinned.add(row); else pinned.delete(row);
+}
+function reapplyFilters() {
+  pinned.clear();
+  clearCellSel();
+  refreshRows();
+}
+function syncReapplyBtn() {
+  const b = document.getElementById('brf');
+  if (!b) return;
+  b.disabled = staleCount === 0;
+  b.classList.toggle('pri', staleCount > 0);
+}
+
 function computeVis() {
   vis = [];
-  for (let r = 1; r < S.rows.length; r++)
-    if (passesFilters(r)) vis.push(r);
+  const fe = filterEntries();
+  if (fe.length !== pinFilters.length || fe.some(function(x, i) { return x !== pinFilters[i]; })) { pinned.clear(); pinFilters = fe; }
+  staleCount = 0;
+  for (let r = 1; r < S.rows.length; r++) {
+    if (passesFilters(r)) { vis.push(r); if (pinned.size) pinned.delete(S.rows[r]); }
+    else if (pinned.size && pinned.has(S.rows[r])) { vis.push(r); staleCount++; }
+  }
+  syncReapplyBtn();
   if (S.sort) {
     const { c, dir } = S.sort;
     vis.sort((a, b) => {
@@ -2235,6 +2277,7 @@ function refreshRows() {
 // Like refreshRows but guarantees row r appears in vis even if it fails the current filter.
 // Used when adding a brand-new empty row so the user can immediately edit it.
 function refreshRowsKeeping(r) {
+  pinIfFiltered(r);
   computeVis();
   if (!visMap.has(r)) { vis.push(r); visMap.set(r, vis.length - 1); }
   renderVirt();
@@ -3362,6 +3405,7 @@ function commitEdit() {
   if (val !== old) val = coerceToColumnType(val, r, c);
   if (val !== old) snapshot();
   S.rows[r][c] = val;
+  pinIfFiltered(r);
   td.style.overflow = ''; td.style.position = '';
   td.innerHTML = '<div class="cv">' + renderCell(val) + '</div>';
   td.classList.toggle('nr', isNumeric(val));
@@ -3935,6 +3979,7 @@ function sortSelection(dir) {
   let i = 0;
   for (let c = rg.c1; c <= rg.c2; c++)
     for (const r of rows) S.rows[r][c] = cells[i++].v;
+  rows.forEach(pinIfFiltered);
   S.dirty = true; setTitle();
   // Values moved between columns, so re-fit the widths (like any other edit) and redraw.
   S.widths = calcColWidths(S.rows);
@@ -3947,6 +3992,7 @@ function clearSelCells() {
   snapshot();
   for (const r of selVisibleRows(rg)) {
     for (let c = rg.c1; c <= rg.c2; c++) S.rows[r][c] = '';
+    pinIfFiltered(r);
   }
   S.dirty = true; setTitle(); refreshRows();
 }
@@ -4246,7 +4292,8 @@ function onKey(e) {
       clearSelCells();
     } else {
       snapshot();
-      S.rows[r][c] = ''; S.dirty = true; setTitle();
+      S.rows[r][c] = ''; pinIfFiltered(r); S.dirty = true; setTitle();
+      staleCount = pinned.size; syncReapplyBtn(); // (no re-render on this path)
       const td = document.querySelector('td[data-r="' + r + '"][data-c="' + c + '"]');
       if (td) { td.innerHTML = '<div class="cv"></div>'; td.classList.add('ac'); }
     }
